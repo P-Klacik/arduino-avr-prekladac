@@ -64,7 +64,7 @@ bundle = os.path.join(ROOT, "dist", f"{name}-instalacia.zip")
 folder = f"{name}-instalacia-{version}"
 with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(out, f"{folder}/{os.path.basename(out)}")
-    for f in ["nainstaluj.cmd", "nainstaluj.ps1", "nainstaluj.sh", "NAVOD.txt"]:
+    for f in ["nainstaluj.cmd", "aktualizuj.cmd", "nainstaluj.ps1", "nainstaluj.sh", "NAVOD.txt"]:
         z.write(os.path.join(ROOT, "instalacia", f), f"{folder}/{f}")
 print("OK:", bundle)
 

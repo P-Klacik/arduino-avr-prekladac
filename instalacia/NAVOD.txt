@@ -22,6 +22,8 @@ Ručne: VS Code → Extensions (Ctrl+Shift+X) → „⋯“ → Install from VSI
 Kontrola: otvor .c súbor, vpravo dole musí byť  ⟳ AVR.
 
 Aktualizácie: VS Code raz za deň pozrie na GitHub a ponúkne „Aktualizovať“.
+  Dvojklikom: aktualizuj.cmd  (môžeš si ho skopírovať na plochu –
+  funguje samostatne a vždy stiahne najnovšiu verziu z GitHubu).
 Ručne: Ctrl+Shift+P → „Arduino→AVR: Skontrolovať aktualizácie“.
 
 Používanie v skratke

@@ -132,6 +132,9 @@ irm https://raw.githubusercontent.com/P-Klacik/arduino-avr-prekladac/main/instal
 Alebo z Releases stiahni `arduino-avr-prekladac-instalacia.zip`, rozbaľ a dvakrát klikni na **`nainstaluj.cmd`**
 (stiahne najnovšiu verziu; bez internetu nainštaluje `.vsix` z balíka). Ručne: Extensions → `⋯` → **Install from VSIX…**
 
+**Aktualizácia dvojklikom:** `instalacia/aktualizuj.cmd` (je aj v zip balíku) – samostatný skript, stačí si ho
+nechať napr. na ploche. Stiahne najnovšiu verziu z GitHubu a ukáže verziu pred a po aktualizácii.
+
 Rozšírenie raz za deň pozrie na GitHub a ak je novšia verzia, ponúkne **Aktualizovať** (vypneš v `arduinoAvr.checkUpdates`).
 Ručne: `Ctrl+Shift+P` → *Arduino→AVR: Skontrolovať aktualizácie*.
 
@@ -171,5 +174,5 @@ Test v skutočnom VS Code (otvorí sa a zavrie samostatné okno; výsledok v `te
 - `extension.js` – napojenie na editor (písanie, kláves §, uart_init, Alt+Enter, hover, príkazy, stavový riadok)
 - `oprava.js` – oprava cez Copilot: prompt, spracovanie odpovede, minimálne zmeny riadkov
 - `aktualizacia.js` – kontrola a stiahnutie novej verzie z GitHub Releases
-- `instalacia/` – inštalačné skripty (`nainstaluj.ps1/.cmd/.sh`) a `NAVOD.txt`
+- `instalacia/` – inštalačné skripty (`nainstaluj.ps1/.cmd/.sh`), `aktualizuj.cmd` a `NAVOD.txt`
 - `templates/` – knižnica UART, ktorú rozšírenie vie vložiť do projektu
