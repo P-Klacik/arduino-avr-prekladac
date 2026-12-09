@@ -422,10 +422,42 @@ const codeActionProvider = {
 // ------------------------------------------------------------------ oprava celého súboru cez Copilot (Alt+Enter)
 
 
+async function copilotModels() {
+  if (!vscode.lm || !vscode.lm.selectChatModels) return [];
+  return (await vscode.lm.selectChatModels({ vendor: 'copilot' })) || [];
+}
+
+let warnedModel = '';
 async function chooseModel() {
-  if (!vscode.lm || !vscode.lm.selectChatModels) return null;
-  const all = await vscode.lm.selectChatModels({ vendor: 'copilot' });
-  return O.pickModel(all, cfg().get('ai.model', ''));
+  const wanted = cfg().get('ai.model', '');
+  const { model, fallback } = O.pickModel(await copilotModels(), wanted);
+  if (model && fallback && warnedModel !== wanted) {
+    warnedModel = wanted;
+    vscode.window.showWarningMessage(`AVR oprava: model „${wanted}“ tvoj Copilot neponúka, použil som ${O.label(model)}.`, 'Vybrať model')
+      .then((a) => { if (a) vscode.commands.executeCommand('arduinoAvr.selectModel'); });
+  }
+  return model;
+}
+
+/** Výber modelu zo zoznamu, ktorý Copilot naozaj ponúka (zapíše presné id do arduinoAvr.ai.model). */
+async function selectModel() {
+  const all = await copilotModels();
+  const usable = O.usableModels(all);
+  if (!usable.length) {
+    vscode.window.showWarningMessage('AVR: Copilot neponúka žiadny model. Prihlás sa do GitHub Copilot vo VS Code.');
+    return;
+  }
+  const cur = cfg().get('ai.model', '');
+  const items = usable.map((mm) => ({
+    label: O.label(mm),
+    description: (mm.id === cur ? '✓ aktuálny  ' : '') + (mm.id === 'auto' ? 'Copilot vyberie najlepší model' : mm.id),
+    id: mm.id,
+  }));
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Model pre opravu kódu (Alt+Enter)' });
+  if (!pick) return;
+  await cfg().update('ai.model', pick.id, vscode.ConfigurationTarget.Global);
+  warnedModel = '';
+  vscode.window.setStatusBarMessage(`AVR: oprava bude používať ${pick.label}`, 3000);
 }
 
 async function fixWithAI() {
@@ -448,7 +480,12 @@ async function fixWithAI() {
     let hasUartLib = /uart_arduino\.h/.test(before);
     const root = doc.uri.scheme === 'file' ? findProjectRoot(doc.uri.fsPath) : null;
     if (root && fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) hasUartLib = true;
-    const prompt = O.buildPrompt(before.replace(/\r\n/g, '\n'), path.basename(doc.fileName || 'main.c'), { hasUartLib });
+    // 1) isté opravy bez modelu: chýbajúci uart_init (+ monitor_speed v platformio.ini)
+    let base = before.replace(/\r\n/g, '\n');
+    const ui = cfg().get('autoUartInit', true) ? T.planUartInit(base) : null;
+    if (ui) { const ls = base.split('\n'); ls.splice(ui.line, 0, ui.text); base = ls.join('\n'); }
+    // 2) model opraví zvyšok
+    const prompt = O.buildPrompt(base, path.basename(doc.fileName || 'main.c'), { hasUartLib });
     const res = await model.sendRequest([vscode.LanguageModelChatMessage.User(prompt)],
       { justification: 'Oprava chýb v AVR C kóde (Arduino → AVR prekladač, Alt+Enter).' }, cts.token);
     let reply = '';
@@ -456,7 +493,11 @@ async function fixWithAI() {
     if (cts.token.isCancellationRequested) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
 
     let fixed = O.extractCode(reply);
-    if (fixed === null) { vscode.window.setStatusBarMessage('AVR: model nevrátil kód', 3000); return; }
+    if (fixed === null) fixed = base.replace(/\n$/, '');      // bez kódu v odpovedi ostanú aspoň isté opravy
+    if (ui && cfg().get('autoUartInit', true)) {                // model istú opravu nesmie zahodiť
+      const again = T.planUartInit(fixed);
+      if (again) { const ls = fixed.split('\n'); ls.splice(again.line, 0, again.text); fixed = ls.join('\n'); }
+    }
     const eol = eolOf(doc);
     fixed = fixed.replace(/\r\n/g, '\n');
     if (/\r?\n$/.test(before)) fixed += '\n';
@@ -465,15 +506,17 @@ async function fixWithAI() {
     if (bad) { vscode.window.setStatusBarMessage(`AVR: oprava zahodená (${bad})`, 4000); return; }
     if (doc.version !== version) { vscode.window.setStatusBarMessage('AVR: kód sa medzitým zmenil – stlač Alt+Enter znova', 4000); return; }
 
-    const edits = O.lineEdits(before, fixed);
-    if (!edits.length) { vscode.window.setStatusBarMessage('AVR: bez zmien', 2000); return; }
+    const { edits, skipped } = O.filterEdits(before, O.lineEdits(before, fixed));
+    const who = O.label(model);
+    if (!edits.length) { vscode.window.setStatusBarMessage(`AVR: bez zmien (${who})`, 3000); return; }
     applying = true;
     try {
       await editor.edit((eb) => {
         for (const e of edits) eb.replace(new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
       }, { undoStopBefore: true, undoStopAfter: true });
     } finally { applying = false; }
-    vscode.window.setStatusBarMessage(`AVR: opravené (${edits.length}×) – Ctrl+Z vráti`, 3000);
+    if (/\buart_/.test(fixed)) ensureMonitorSpeed(doc);
+    vscode.window.setStatusBarMessage(`AVR: opravené ${edits.length}× (${who})${skipped ? `, ${skipped} riskantných zmien vynechaných` : ''} – Ctrl+Z vráti`, 4000);
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     if (vscode.LanguageModelError && err instanceof vscode.LanguageModelError && /NoPermissions/i.test(err.code || '')) {
@@ -578,6 +621,7 @@ function activate(context) {
     vscode.commands.registerCommand('arduinoAvr.translateFile', translateFile),
     vscode.commands.registerCommand('arduinoAvr.toggle', toggleMode),
     vscode.commands.registerCommand('arduinoAvr.fixWithAI', fixWithAI),
+    vscode.commands.registerCommand('arduinoAvr.selectModel', selectModel),
     vscode.commands.registerCommand('arduinoAvr.checkUpdates', () => checkUpdates(true)),
     vscode.commands.registerCommand('arduinoAvr.createUartLibrary', () => {
       const ed = vscode.window.activeTextEditor;

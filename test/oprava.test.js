@@ -46,12 +46,34 @@ test('buildPrompt – obsahuje kód, pravidlá a UART API', () => {
   assert.ok(!O.buildPrompt('x', 'main.c').includes('uart_arduino.h"'));
 });
 
-test('pickModel – nastavenie, inak rýchly model', () => {
-  const ms = [{ id: 'a', family: 'gpt-4.1', name: 'GPT-4.1' }, { id: 'b', family: 'gpt-5-mini', name: 'GPT-5 mini' }, { id: 'c', family: 'claude-sonnet-4', name: 'Claude' }];
-  assert.equal(O.pickModel(ms, '').id, 'b');
-  assert.equal(O.pickModel(ms, 'claude').id, 'c');
-  assert.equal(O.pickModel(ms, 'neexistuje').id, 'b');
-  assert.equal(O.pickModel([], ''), null);
+test('pickModel – presné id / názov, Auto ako predvolený, interné modely nie', () => {
+  // zoznam ako v skutočnom Copilote (stav z 9. 12. 2026)
+  const ms = [
+    { id: 'gpt-4o-mini', family: 'gpt-4o-mini', name: 'GPT-4o mini' },
+    { id: 'auto', family: 'claude-fable-5.1', name: 'Auto' },
+    { id: 'copilot-utility', family: 'copilot-utility', name: 'GPT-4.1' },
+    { id: 'copilot-dictation-cleanup-luna', family: 'copilot-dictation-cleanup-luna', name: 'GPT-5.6 Luna' },
+    { id: 'gpt-5.6-luna', family: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+  ];
+  assert.deepEqual(O.pickModel(ms, ''), { model: ms[1], fallback: false }, 'predvolene Auto');
+  assert.deepEqual(O.pickModel(ms, 'claude-sonnet'), { model: ms[1], fallback: true }, 'neexistujúci -> Auto + upozornenie');
+  assert.equal(O.pickModel(ms, 'gpt-5.6-luna').model.id, 'gpt-5.6-luna');
+  assert.equal(O.pickModel(ms, 'GPT-5.6 Luna').model.id, 'copilot-dictation-cleanup-luna', 'presný názov – prvý zhodný');
+  assert.equal(O.pickModel(ms, 'luna').model.id, 'gpt-5.6-luna', 'časť názvu – len použiteľné');
+  assert.equal(O.pickModel(ms, 'gpt-4o-mini').model.id, 'gpt-4o-mini');
+  assert.deepEqual(O.usableModels(ms).map((m) => m.id), ['auto', 'gpt-5.6-luna', 'gpt-4o-mini']);
+  assert.equal(O.label(ms[1]), 'Auto (claude-fable-5.1)');
+  assert.deepEqual(O.pickModel([], ''), { model: null, fallback: false });
+});
+
+test('filterEdits – nezúži 32-bit výpočet, nezmaže volatile ani prázdne riadky', () => {
+  const old = 'a\n\n\nOCR1A = (long)x * 255 / 1023;\nvolatile int b;\nc = 1;\n';
+  const neu = 'a\nOCR1A = (uint16_t)x * 255 / 1023;\nint b;\nc = 2;\n';
+  const { edits, skipped } = O.filterEdits(old, O.lineEdits(old, neu));
+  assert.equal(apply(old, edits), 'a\n\n\nOCR1A = (long)x * 255 / 1023;\nvolatile int b;\nc = 2;\n');
+  assert.ok(skipped >= 2);
+  const ok = O.filterEdits('u = x * 5000 / 1024;\n', O.lineEdits('u = x * 5000 / 1024;\n', 'u = (uint32_t)x * 5000UL / 1024;\n'));
+  assert.equal(ok.edits.length, 1, 'rozšírenie na 32 bitov je v poriadku');
 });
 
 test('compareVersions', () => {

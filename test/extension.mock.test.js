@@ -326,3 +326,39 @@ test('Alt+Enter: podozrivá odpoveď sa zahodí, bez modelu sa nič nezmení', a
   assert.equal(ed.document.text, src);
   assert.ok(messages.some((m) => /Copilot/.test(m)), 'upozorní, že chýba Copilot');
 });
+
+test('Alt+Enter: skutočný prípad (semafor) – uart_init isto, zúženie (long) a mazanie riadkov sa vynechá', async () => {
+  config.ai = undefined;
+  const user = [
+    '#include <avr/io.h>', '#include <avr/interrupt.h>', '#include "uart_arduino.h"', '',
+    'volatile ms = 0;', 'volatile tlacidlo = 0;', '',
+    'ISR(TIMER0_OVF_vect) {', '  ms++;', '}', '', '', '',
+    'int main(void) {', '  DDRB |= (1 << PB4);', '  uart_send_string("svieti cervena\r\n");', '  sei();', '',
+    '  while(1){', '    OCR1A = (long)adc_read(0) * 255 / 1023;', '  }', '', '}',
+  ].join('\n');
+  // odpoveď GPT-4o mini z 9. 12. 2026 (zúžil (long), zmazal prázdne riadky, uart_init nepridal)
+  const reply = user.replace('volatile ms = 0;', 'volatile uint16_t ms = 0;').replace('volatile tlacidlo = 0;', 'volatile uint8_t tlacidlo = 0;')
+    .replace('}\n\n\n\nint main', '}\n\nint main').replace('(long)adc_read', '(uint16_t)adc_read');
+  lmModels = [fakeModel('gpt-4o-mini', 'gpt-4o-mini'), Object.assign(fakeModel('auto', 'claude-fable-5.1'), { name: 'Auto' })];
+  lmReply = '```c\n' + reply + '\n```';
+  lmPrompts.length = 0;
+  fs.writeFileSync(INI, '[env:uno]\nboard = uno\n');
+  const ed = open(user, 0, 0);
+  await cmds['arduinoAvr.fixWithAI']();
+  const t = ed.document.text;
+  assert.ok(lmPrompts[0].includes('uart_init(9600);'), 'model dostal kód už s uart_init');
+  assert.ok(t.includes('volatile uint16_t ms = 0;') && t.includes('volatile uint8_t tlacidlo = 0;'));
+  assert.ok(t.includes('    OCR1A = (long)adc_read(0) * 255 / 1023;'), '(long) ostalo');
+  assert.ok(t.includes('}\n\n\n\nint main(void) {\n  uart_init(9600);'), t);
+  assert.equal(fs.readFileSync(INI, 'utf8'), '[env:uno]\nboard = uno\nmonitor_speed = 9600\n');
+});
+
+test('príkaz: výber modelu ponúkne len použiteľné modely a zapíše id', async () => {
+  lmModels = [fakeModel('copilot-utility', 'copilot-utility'), Object.assign(fakeModel('auto', 'claude-fable-5.1'), { name: 'Auto' }), fakeModel('gpt-5.6-luna', 'gpt-5.6-luna')];
+  let shown = null;
+  vscode.window.showQuickPick = async (items) => { shown = items; return items[1]; };
+  await cmds['arduinoAvr.selectModel']();
+  assert.deepEqual(shown.map((i) => i.id), ['auto', 'gpt-5.6-luna']);
+  assert.equal(config['ai.model'], 'gpt-5.6-luna');
+  delete config['ai.model'];
+});

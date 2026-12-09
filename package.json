@@ -2,7 +2,7 @@
   "name": "arduino-avr-prekladac",
   "displayName": "Arduino → AVR prekladač",
   "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -55,6 +55,11 @@
       {
         "command": "arduinoAvr.fixWithAI",
         "title": "Opraviť chyby v celom súbore (Copilot, Alt+Enter)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.selectModel",
+        "title": "Vybrať model Copilotu pre opravu (Alt+Enter)",
         "category": "Arduino→AVR"
       },
       {
@@ -161,7 +166,7 @@
         "arduinoAvr.ai.model": {
           "type": "string",
           "default": "",
-          "description": "Model Copilotu pre opravu (Alt+Enter) – časť názvu, napr. gpt-4.1, gpt-5-mini, claude-sonnet. Prázdne = rýchly model (mini / flash / haiku), ak je dostupný."
+          "description": "Model Copilotu pre opravu (Alt+Enter) – najľahšie nastavíš príkazom „Arduino→AVR: Vybrať model Copilotu“. Prázdne = Auto (Copilot vyberie najlepší dostupný model)."
         },
         "arduinoAvr.checkUpdates": {
           "type": "boolean",

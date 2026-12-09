@@ -29,6 +29,7 @@ Používanie v skratke
 - § zapne / vypne preklad (znak sa nevloží).
 - Alt+Enter: Copilot prejde celý súbor, opraví chyby a zmenené riadky prepíše
   (počas práce sa v stavovom riadku točí ikonka pri AVR; Ctrl+Z vráti celú opravu).
+  Model: Ctrl+Shift+P → „Arduino→AVR: Vybrať model Copilotu pre opravu“ (predvolene Auto).
 - Pri prvom uart_send / uart_send_string / uart_receive sa doplní uart_init(9600);
   a monitor_speed = 9600 do platformio.ini.
 

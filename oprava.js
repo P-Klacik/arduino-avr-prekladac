@@ -24,10 +24,16 @@ Fix everything that breaks the evident intent, for example:
 - peripherals used but never set up: uart_init(...) before any uart_* call, DDR bits for outputs, pull-ups for buttons wired to GND, interrupt mask bits and sei();
 - variables shared between an ISR and main must be volatile; read multi-byte shared variables atomically (cli/sei) when it matters;
 - no slow work inside an ISR (UART strings, delays) – set a flag and do it in main;
-- logic errors: actions meant to happen once that repeat on every loop pass, exact == tests on fast-changing counters, integer overflow, wrong timer/prescaler math, wrong pin/port mapping.
+- logic errors: actions meant to happen once that repeat on every loop pass (use a state/phase variable), exact == tests on fast-changing counters (use >=), integer overflow, wrong timer/prescaler math, wrong pin/port mapping;
+- an ISR that restarts a running sequence on every (bouncing) button edge when the intent is one press = one sequence.
+
+AVR facts: int and unsigned are 16-bit, long is 32-bit. A product such as x * 255 with a 10-bit ADC value exceeds 65535,
+so it must be computed in 32 bits: keep (long)/(uint32_t) casts and UL suffixes; never replace them with 16-bit types.
+_delay_ms needs a compile-time constant. Writing to PINx toggles the pin. Timer0 overflow with prescaler 64 = 1.024 ms.
 
 Rules:
-- Change as little as possible. Keep the author's structure, names, formatting, indentation, comments and their language.
+- Change as little as possible. Keep the author's structure, names, formatting, indentation, blank lines, comments and their language.
+- Never "simplify" or rewrite code that is already correct.
 - Do not add features, prints, explanations or comments about your changes. Do not reformat or reorder untouched lines.
 - If the code is already correct, return it unchanged.
 - Reply with ONLY the complete file in a single \`\`\`c code block and nothing else.
@@ -101,16 +107,79 @@ function sanityCheck(oldText, newText) {
   return null;
 }
 
-/** Vyberie model: podľa nastavenia (časť názvu/rodiny/id), inak rýchly „mini/flash/haiku“, inak prvý. */
-function pickModel(models, wanted) {
-  if (!models || !models.length) return null;
-  const has = (mm, s) => [mm.family, mm.id, mm.name].some((x) => x && String(x).toLowerCase().includes(s));
-  if (wanted) {
-    const w = wanted.toLowerCase();
-    const hit = models.find((mm) => has(mm, w));
-    if (hit) return hit;
-  }
-  return models.find((mm) => /mini|flash|haiku|fast/i.test(`${mm.family} ${mm.id} ${mm.name}`)) || models[0];
+// interné pomocné modely Copilotu (diktovanie, utility) – na opravu kódu sa nehodia
+const INTERNAL = /^copilot-|dictation|utility|embedding/i;
+const SMALL = /mini|nano|flash|haiku|lite|small/i;
+const label = (mm) => `${mm.name || mm.id}${mm.family && mm.family !== mm.name ? ` (${mm.family})` : ''}`;
+
+/** Modely vhodné na výber používateľom (bez interných), zoradené: Auto, veľké, malé. */
+function usableModels(models) {
+  const rank = (mm) => (mm.id === 'auto' ? 0 : SMALL.test(`${mm.family} ${mm.id} ${mm.name}`) ? 2 : 1);
+  return (models || []).filter((mm) => !INTERNAL.test(`${mm.id} ${mm.family}`)).sort((x, y) => rank(x) - rank(y));
 }
 
-module.exports = { buildPrompt, extractCode, lineEdits, sanityCheck, pickModel, splitKeep };
+/**
+ * Vyberie model. wanted = presné id, rodina alebo názov (bez ohľadu na veľkosť písmen), inak časť textu.
+ * Vráti { model, fallback } – fallback = true, ak sa wanted nenašiel a použil sa predvolený.
+ * Predvolený: "Auto" (Copilot vyberie najlepší), inak prvý veľký model, inak hocijaký.
+ */
+function pickModel(models, wanted) {
+  if (!models || !models.length) return { model: null, fallback: false };
+  const usable = usableModels(models);
+  const pool = usable.length ? usable : models;
+  if (wanted) {
+    const w = wanted.toLowerCase();
+    const eq = (mm) => [mm.id, mm.family, mm.name].some((x) => x && String(x).toLowerCase() === w);
+    const has = (mm) => [mm.id, mm.family, mm.name].some((x) => x && String(x).toLowerCase().includes(w));
+    const hit = models.find(eq) || pool.find(has) || models.find(has);
+    if (hit) return { model: hit, fallback: false };
+  }
+  return { model: pool[0], fallback: !!wanted };
+}
+
+/** Riadky s 32-bit výpočtom (long, uint32_t, UL …) – model ich nesmie zúžiť. */
+const WIDE = /\(\s*(?:unsigned\s+)?long\s*\)|\(\s*u?int32_t\s*\)|\b\d+[uU]?[lL]{1,2}\b|\buint32_t\b|\bint32_t\b/g;
+const count = (t, re) => (t.match(re) || []).length;
+
+/** Zmena riadku, ktorá je takmer vždy na škodu: zúženie 32-bit výpočtu alebo odstránenie volatile. */
+function harmful(was, now) {
+  return count(now, WIDE) < count(was, WIDE) || count(now, /\bvolatile\b/g) < count(was, /\bvolatile\b/g);
+}
+
+/**
+ * Odfiltruje škodlivé zmeny. Úsek sa posudzuje po riadkoch: prázdne riadky ostanú ako v pôvodnom kóde
+ * (model ich často zmaže), škodlivá zmena riadku (harmful) sa vynechá, ostatné zmeny sa ponechajú.
+ * Ak sa počet neprázdnych riadkov v úseku zmenil, úsek sa prijme celý – okrem prípadu, že je škodlivý.
+ * Vráti { edits, skipped } (skipped = počet vynechaných škodlivých zmien).
+ */
+function filterEdits(oldText, edits) {
+  const kept = [];
+  let skipped = 0;
+  for (const e of edits) {
+    const A = splitKeep(oldText.slice(e.start, e.end));
+    const B = splitKeep(e.text);
+    const A2 = A.filter((l) => l.trim() !== '');
+    const B2 = B.filter((l) => l.trim() !== '');
+    let text;
+    if (A2.length === B2.length) {
+      let k = 0;
+      text = A.map((l) => {
+        if (l.trim() === '') return l;                       // prázdny riadok ponechať
+        const nb = B2[k++];
+        const eolA = /\r?\n$/.exec(l);
+        const now = eolA && !/\n$/.test(nb) ? nb + eolA[0] : nb;
+        if (harmful(l, now)) { skipped++; return l; }
+        return now;
+      }).join('');
+    } else if (harmful(A.join(''), e.text)) {
+      skipped++;
+      continue;
+    } else {
+      text = e.text;
+    }
+    if (text !== A.join('')) kept.push({ start: e.start, end: e.end, text });
+  }
+  return { edits: kept, skipped };
+}
+
+module.exports = { buildPrompt, extractCode, lineEdits, sanityCheck, pickModel, usableModels, filterEdits, label, splitKeep };

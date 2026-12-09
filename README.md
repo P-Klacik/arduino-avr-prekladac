@@ -48,9 +48,14 @@ sa pri **AVR** v stavovom riadku točí ikonka. **Ctrl+Z** vráti celú opravu n
 
 - Treba byť vo VS Code prihlásený do GitHub Copilot (stačí Copilot Free). Pri prvom použití sa VS Code raz opýta,
   či rozšírenie smie používať Copilot – zvoľ **Allow**.
-- Model: predvolene rýchly (`mini` / `flash` / `haiku`); iný nastavíš v `arduinoAvr.ai.model` (napr. `gpt-4.1`).
+- Najprv sa bez modelu doplní, čo rozšírenie vie isto (chýbajúci `uart_init(9600);`, `monitor_speed`), potom
+  zvyšok opraví model. V stavovom riadku sa na chvíľu ukáže, ktorý model opravu robil.
+- **Model:** predvolene **Auto** (Copilot vyberie najlepší dostupný). Iný vyberieš príkazom
+  *Arduino→AVR: Vybrať model Copilotu pre opravu* – ponúkne len modely, ktoré tvoj Copilot naozaj má.
+  Ak v `arduinoAvr.ai.model` zadáš neexistujúci model, rozšírenie na to upozorní.
 - Poistky: odpoveď, ktorá je výrazne kratšia ako pôvodný kód alebo používa Arduino framework, sa zahodí.
-  Ak počas opravy píšeš, oprava sa neaplikuje (stlač Alt+Enter znova).
+  Zmeny, ktoré zúžia 32-bit výpočet (`(long)`, `uint32_t`, `UL`) alebo odstránia `volatile`, sa vynechajú;
+  prázdne riadky ostanú. Ak počas opravy píšeš, oprava sa neaplikuje (stlač Alt+Enter znova).
 - Model sa môže mýliť – zmeny si prezri (napr. Ctrl+Z / Ctrl+Shift+Z na porovnanie). Skratku zmeníš v *Keyboard Shortcuts*
   (príkaz *Arduino→AVR: Opraviť chyby v celom súbore*).
 
@@ -113,7 +118,7 @@ na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej n
 | `arduinoAvr.convertSetupLoop` | `true` | kostra `main` pri písaní `void setup() {` |
 | `arduinoAvr.hover` | `true` | vysvetlenia pri podržaní myši |
 | `arduinoAvr.statusBar` | `true` | položka „AVR“ v stavovom riadku |
-| `arduinoAvr.ai.model` | (rýchly) | model Copilotu pre Alt+Enter |
+| `arduinoAvr.ai.model` | (Auto) | model Copilotu pre Alt+Enter (príkaz *Vybrať model*) |
 | `arduinoAvr.checkUpdates` | `true` | raz za deň skontrolovať novú verziu na GitHube |
 
 ## Inštalácia a aktualizácie (GitHub)
