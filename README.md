@@ -31,12 +31,14 @@ Pri písaní `void setup() {` sa vytvorí kostra `int main(void) { … while (1)
 a keď potom zo zvyku napíšeš `void loop() {`, kurzor sa len presunie do `while (1)`.
 
 Chýbajúce `#include` a pomocné funkcie (`adc_read`, `millis_avr`, obsluha `ISR` pre `attachInterrupt`)
-sa doplnia na začiatok súboru. Ak použiješ `Serial` a projekt nemá `uart.c` + `uart_arduino.h`,
-rozšírenie ponúkne ich vytvorenie (tá istá knižnica ako v cv06–cv09).
+sa doplnia na začiatok súboru.
 
-**UART sa zapne sám:** keď prvýkrát použiješ `uart_send`, `uart_send_string`, `uart_receive` (napíšeš ich priamo
-alebo vzniknú z `Serial.print`…) a v súbore ešte nie je `uart_init(...)`, na začiatok `main()` pribudne
-`uart_init(9600);` a do `platformio.ini` riadok `monitor_speed = 9600`. Ak neskôr napíšeš `Serial.begin(115200);`,
+**UART sa zapne sám:** keď prvýkrát použiješ `uart_send`, `uart_send_string`, `uart_receive` (napíšeš ich priamo,
+vzniknú z `Serial.print`…, alebo vložíš kód a uložíš ho):
+- do projektu pribudnú súbory knižnice **`src/uart.c`** a **`include/uart_arduino.h`** (tá istá knižnica ako v cv06–cv09),
+  ak tam ešte nie sú – ak má projekt vlastnú implementáciu UART (`uart_init` v inom `.c`), nič sa nepridá;
+- do súboru `#include "uart_arduino.h"`, na začiatok `main()` `uart_init(9600);` (ak ešte nie je)
+  a do `platformio.ini` riadok `monitor_speed = 9600`. Ak neskôr napíšeš `Serial.begin(115200);`,
 automaticky vložený riadok sa nahradí a rozšírenie upozorní, že treba zmeniť aj `monitor_speed`.
 
 ## Oprava chýb cez Copilot (Alt+Enter)
@@ -171,6 +173,7 @@ na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej n
 | `arduinoAvr.keepOriginalAsComment` | `false` | ponechať `// digitalWrite(13, HIGH);` za prekladom |
 | `arduinoAvr.autoIncludes` | `true` | dopĺňať `#include` a pomocné funkcie |
 | `arduinoAvr.autoUartInit` | `true` | `uart_init(9600);` a `monitor_speed = 9600` pri prvom použití UART |
+| `arduinoAvr.autoUartLibrary` | `true` | `src/uart.c` a `include/uart_arduino.h` do projektu pri prvom použití UART |
 | `arduinoAvr.convertSetupLoop` | `true` | kostra `main` pri písaní `void setup() {` |
 | `arduinoAvr.hover` | `true` | vysvetlenia pri podržaní myši |
 | `arduinoAvr.statusBar` | `true` | položka „AVR“ v stavovom riadku |

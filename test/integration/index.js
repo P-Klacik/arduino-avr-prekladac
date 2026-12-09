@@ -67,9 +67,23 @@ exports.run = async function () {
     await typeText('uart_send_string("ahoj");');
     out.steps.push({ name: 'uart-init', text: doc.getText(), cursorLine: ed.selection.active.line });
     out.ini = fs.readFileSync(path.join(proj, 'platformio.ini'), 'utf8');
+    out.uartFiles = ['src/uart.c', 'include/uart_arduino.h'].filter((f) => fs.existsSync(path.join(proj, f)));
     await vscode.commands.executeCommand('undo'); await sleep(200);
     out.steps.push({ name: 'uart-init-undo1', text: doc.getText() });
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor'); await sleep(200);
+
+    // 3b2) uloženie súboru s uart_* v projekte bez knižnice -> doplní src/uart.c a include/uart_arduino.h
+    const proj2 = fs.mkdtempSync(path.join(os.tmpdir(), 'avr-int2-'));
+    fs.mkdirSync(path.join(proj2, 'src'));
+    fs.writeFileSync(path.join(proj2, 'platformio.ini'), '[env:uno]\nplatform = atmelavr\nboard = uno\n');
+    const main2 = path.join(proj2, 'src', 'main.c');
+    fs.writeFileSync(main2, '#include <avr/io.h>\n#include "uart_arduino.h"\n\nint main(void) {\n    uart_init(9600);\n    uart_send_string("x");\n    while (1) {\n    }\n}\n');
+    doc = await vscode.workspace.openTextDocument(main2);
+    ed = await vscode.window.showTextDocument(doc);
+    await ed.edit((eb) => eb.insert(new vscode.Position(doc.lineCount - 1, 0), '\n'));
+    await doc.save(); await sleep(300);
+    out.uartOnSave = ['src/uart.c', 'include/uart_arduino.h'].filter((f) => fs.existsSync(path.join(proj2, f)));
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor'); await sleep(200);
 
     // 3c) oprava cez Copilot: API existuje, príkaz je zaregistrovaný (v testovacom profile nie je Copilot prihlásený)
     out.lmApi = !!(vscode.lm && vscode.lm.selectChatModels);

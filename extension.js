@@ -36,7 +36,6 @@ let applying = false;
 let statusItem;
 let fixRunning = null;          // CancellationTokenSource bežiacej opravy
 let extContext = null;
-const promptedUart = new Set();
 const promptedSpeed = new Set();
 
 const cfg = () => vscode.workspace.getConfiguration(SECTION);
@@ -83,30 +82,66 @@ function findProjectRoot(file) {
   return null;
 }
 
-function createUartFiles(root) {
+const UART_CALL_RE = /\buart_(?:init|send_string|send|receive)\s*\(/;
+const UART_IMPL_RE = /\bvoid\s+uart_init\s*\([^;{)]*\)\s*\{/;
+
+/** Čo z knižnice UART už projekt má: { header: uart_arduino.h niekde v src/include/lib, impl: definícia uart_init v .c }. */
+function scanUart(root) {
+  const found = { header: false, impl: false };
+  const walk = (dir, depth) => {
+    if (depth > 4 || (found.header && found.impl)) return;
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of ents) {
+      if (e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (e.name === 'uart_arduino.h') found.header = true;
+      else if (/\.(c|cpp)$/i.test(e.name) && !found.impl) {
+        try { if (UART_IMPL_RE.test(T.maskLiterals(fs.readFileSync(p, 'utf8')))) found.impl = true; } catch (_) { /* nečitateľný súbor */ }
+      }
+    }
+  };
+  for (const d of ['src', 'include', 'lib']) walk(path.join(root, d), 0);
+  return found;
+}
+
+/** Skopíruje do projektu chýbajúce súbory knižnice UART (src/uart.c, include/uart_arduino.h). Vráti zoznam vytvorených. */
+function createUartFiles(root, found = scanUart(root)) {
   const created = [];
-  const pairs = [['uart.c', path.join(root, 'src', 'uart.c')], ['uart_arduino.h', path.join(root, 'include', 'uart_arduino.h')]];
-  for (const [tpl, dest] of pairs) {
+  const todo = [];
+  if (found.impl) return created;                           // projekt má vlastnú implementáciu UART – nič nepridávať
+  if (!found.impl) todo.push(['uart.c', path.join(root, 'src', 'uart.c')]);
+  if (!found.header) todo.push(['uart_arduino.h', path.join(root, 'include', 'uart_arduino.h')]);
+  for (const [tpl, dest] of todo) {
     if (fs.existsSync(dest)) continue;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(__dirname, 'templates', tpl), dest);
-    created.push(path.relative(root, dest));
+    created.push(path.relative(root, dest).replace(/\\/g, '/'));
   }
   return created;
 }
 
-function maybeOfferUart(doc, needs) {
-  if (!needs || !needs.includes.has('uart') || doc.uri.scheme !== 'file') return;
+/**
+ * Pri prvom použití uart_* (alebo #include "uart_arduino.h") doplní do PlatformIO projektu src/uart.c
+ * a include/uart_arduino.h – len ak tam UART ešte nie je (inak by vznikli dvojité definície).
+ */
+function ensureUartLibrary(doc, text) {
+  const none = { created: [], header: true };               // header: smie sa použiť #include "uart_arduino.h"
+  if (!doc || doc.uri.scheme !== 'file') return none;
+  const src = text !== undefined ? text : doc.getText();
+  const masked = T.maskLiterals(src);
+  if (!UART_CALL_RE.test(masked) && !/uart_arduino\.h/.test(src)) return none;
+  if (UART_IMPL_RE.test(masked)) return { created: [], header: false };   // súbor sám definuje uart_init (napr. uart.c)
   const root = findProjectRoot(doc.uri.fsPath);
-  if (!root || promptedUart.has(root) || fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) return;
-  promptedUart.add(root);
-  vscode.window
-    .showInformationMessage('Preklad Serial → uart_* potrebuje v projekte src/uart.c a include/uart_arduino.h.', 'Vytvoriť')
-    .then((a) => {
-      if (a !== 'Vytvoriť') return;
-      const c = createUartFiles(root);
-      vscode.window.setStatusBarMessage(c.length ? 'AVR: vytvorené ' + c.join(', ') : 'AVR: knižnica UART už existuje', 4000);
-    });
+  if (!root) return none;
+  const found = scanUart(root);
+  if (found.impl) return { created: [], header: found.header };   // vlastná implementácia UART v projekte
+  if (!cfg().get('autoUartLibrary', true)) return { created: [], header: found.header };
+  let created = [];
+  try { created = createUartFiles(root, found); } catch (err) { console.error('[arduino-avr] uart', err); return { created: [], header: found.header }; }
+  if (created.length) vscode.window.setStatusBarMessage('AVR: do projektu pridané ' + created.join(', '), 5000);
+  return { created, header: true };
 }
 
 // ------------------------------------------------------------------ uart_init + monitor_speed
@@ -147,23 +182,31 @@ function ensureMonitorSpeed(doc) {
     });
 }
 
-/** Pri prvom použití UART funkcie doplní uart_init(9600); do main() a monitor_speed do platformio.ini. */
+/**
+ * Pri prvom použití UART funkcie doplní do projektu knižnicu (src/uart.c, include/uart_arduino.h),
+ * do súboru #include "uart_arduino.h" a uart_init(9600); do main() a monitor_speed do platformio.ini.
+ */
 async function ensureUartInit(editor, closeUndo = true) {   // vlastný krok Ctrl+Z
-  if (!cfg().get('autoUartInit', true)) return;
   const doc = editor.document;
-  const plan = T.planUartInit(doc.getText());
-  if (plan) {
+  const text = doc.getText();
+  const masked = T.maskLiterals(text);
+  if (!UART_CALL_RE.test(masked)) return;
+  const lib = ensureUartLibrary(doc, text);
+  const inc = cfg().get('autoIncludes', true) && lib.header && !/#\s*include\s*["<]uart_arduino\.h[">]/.test(text)
+    ? T.planInsertions(text, { includes: new Set(['uart']), helpers: [] }) : null;
+  const plan = cfg().get('autoUartInit', true) ? T.planUartInit(text) : null;
+  if (inc || plan) {
     const eol = eolOf(doc);
     applying = true;
     try {
-      await editor.edit((eb) => eb.insert(new vscode.Position(plan.line, 0), plan.text + eol),
-        { undoStopBefore: true, undoStopAfter: closeUndo });
+      await editor.edit((eb) => {
+        if (inc) eb.insert(new vscode.Position(inc.line, 0), inc.lines.join(eol) + eol);
+        if (plan) eb.insert(new vscode.Position(plan.line, 0), plan.text + eol);
+      }, { undoStopBefore: true, undoStopAfter: closeUndo });
     } finally { applying = false; }
-    vscode.window.setStatusBarMessage('AVR: doplnené uart_init(9600); na začiatok main()', 4000);
+    vscode.window.setStatusBarMessage(`AVR: doplnené ${[inc && '#include "uart_arduino.h"', plan && 'uart_init(9600);'].filter(Boolean).join(' a ')}`, 4000);
   }
-  if (/\buart_(?:init|send_string|send|receive)\s*\(/.test(T.maskLiterals(editor.document.getText()))) {
-    ensureMonitorSpeed(editor.document);
-  }
+  if (cfg().get('autoUartInit', true)) ensureMonitorSpeed(editor.document);
 }
 
 /** Ak preklad vytvoril uart_init(...) (Serial.begin), odstráni skôr automaticky vložený uart_init(9600). */
@@ -211,7 +254,7 @@ async function translateLineAt(editor, lineNo) {
   }
   if (res.lines.some((l) => /\buart_init\s*\(/.test(l))) await dropAutoUartInit(editor);
   if (res.needs.includes.has('uart')) await ensureUartInit(editor);
-  maybeOfferUart(doc, res.needs);
+  if (res.needs.includes.has('uart')) ensureUartLibrary(editor.document);
   return true;
 }
 
@@ -346,7 +389,7 @@ async function translateFile() {
       await insertPlan(editor, planFor(editor.document, needs));
       applying = false;
       if (needs.includes.has('uart')) await ensureUartInit(editor);
-      maybeOfferUart(doc, needs);
+      if (needs.includes.has('uart')) ensureUartLibrary(editor.document);
       return;
     }
     const r = T.translateDocument(doc.getText(), { ...opts, uartInit: cfg().get('autoUartInit', true) });
@@ -357,7 +400,7 @@ async function translateFile() {
     const all = new vscode.Range(0, 0, doc.lineCount - 1, doc.lineAt(doc.lineCount - 1).text.length);
     await editor.edit((eb) => eb.replace(all, r.text), { undoStopBefore: true, undoStopAfter: true });
     if (r.needs.includes.has('uart') && cfg().get('autoUartInit', true)) ensureMonitorSpeed(editor.document);
-    maybeOfferUart(doc, r.needs);
+    if (r.needs.includes.has('uart')) ensureUartLibrary(editor.document);
   } finally {
     applying = false;
   }
@@ -514,6 +557,7 @@ async function fixWithAI() {
       vscode.window.showWarningMessage('AVR oprava: nenašiel som jazykový model Copilot. Prihlás sa do GitHub Copilot vo VS Code (ikona Copilot / Accounts).');
       return;
     }
+    const lib = ensureUartLibrary(doc, before);
     let hasUartLib = /uart_arduino\.h/.test(before);
     const root = doc.uri.scheme === 'file' ? findProjectRoot(doc.uri.fsPath) : null;
     if (root && fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) hasUartLib = true;
@@ -521,6 +565,11 @@ async function fixWithAI() {
     let base = before.replace(/\r\n/g, '\n');
     const ui = cfg().get('autoUartInit', true) ? T.planUartInit(base) : null;
     if (ui) { const ls = base.split('\n'); ls.splice(ui.line, 0, ui.text); base = ls.join('\n'); }
+    if (cfg().get('autoIncludes', true) && lib.header && UART_CALL_RE.test(T.maskLiterals(base))
+        && !/#\s*include\s*["<]uart_arduino\.h[">]/.test(base)) {
+      const inc = T.planInsertions(base, { includes: new Set(['uart']), helpers: [] });
+      if (inc) { const ls = base.split('\n'); ls.splice(inc.line, 0, ...inc.lines); base = ls.join('\n'); }
+    }
     const ctx = {
       before, base, ui: !!ui, eol: eolOf(doc),
       compile: doc.uri.scheme === 'file' ? { root, dir: path.dirname(doc.uri.fsPath), cpp: doc.languageId === 'cpp' } : null,
@@ -566,7 +615,7 @@ async function fixWithAI() {
         for (const e of fix.edits) eb.replace(new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
       }, { undoStopBefore: true, undoStopAfter: true });
     } finally { applying = false; }
-    if (/\buart_/.test(fix.result)) ensureMonitorSpeed(doc);
+    if (UART_CALL_RE.test(T.maskLiterals(fix.result))) { ensureUartLibrary(doc); ensureMonitorSpeed(doc); }
     const notes = [who];
     if (errs) notes.push('preložené ✓');
     if (fix.skipped) notes.push(`${fix.skipped} riskantných zmien vynechaných`);
@@ -761,6 +810,7 @@ function activate(context) {
     lintDiags = vscode.languages.createDiagnosticCollection('avr'),
     vscode.workspace.onDidChangeTextDocument((e) => { if (isTarget(e.document)) scheduleLint(e.document); }),
     vscode.workspace.onDidOpenTextDocument(lintDoc),
+    vscode.workspace.onDidSaveTextDocument((d) => { if (isTarget(d)) ensureUartLibrary(d); }),
     vscode.workspace.onDidCloseTextDocument((d) => lintDiags.delete(d.uri)),
     vscode.languages.registerHoverProvider(selector, hoverProvider),
     vscode.languages.registerCodeActionsProvider(selector, codeActionProvider, {

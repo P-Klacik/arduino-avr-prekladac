@@ -53,7 +53,8 @@ class Editor {
   setDecorations(_t, d) { this.decos = d; }
   revealRange() {}
 }
-const L = { change: [], sel: [], active: [], cfg: [], open: [] };
+const L = { change: [], sel: [], active: [], cfg: [], open: [], save: [] };
+const statuses = [];
 const diags = new Map();
 const pickers = [];
 const config = {};
@@ -69,7 +70,7 @@ const vscode = {
     createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
     showInformationMessage: async (m) => { messages.push(m); return undefined; },
     showWarningMessage: async (m) => { messages.push(m); },
-    setStatusBarMessage() {},
+    setStatusBarMessage(m) { statuses.push(m); },
     onDidChangeTextEditorSelection: (f) => { L.sel.push(f); return disp; },
     onDidChangeActiveTextEditor: (f) => { L.active.push(f); return disp; },
     showQuickPick: async (items, o) => (pickers.length ? pickers.shift()(items, o) : undefined),
@@ -81,6 +82,7 @@ const vscode = {
     onDidChangeConfiguration: (f) => { L.cfg.push(f); return disp; },
     onDidOpenTextDocument: (f) => { L.open.push(f); return disp; },
     onDidCloseTextDocument: () => disp,
+    onDidSaveTextDocument: (f) => { L.save.push(f); return disp; },
     textDocuments: [],
   },
   languages: {
@@ -195,14 +197,15 @@ test('auto: void setup() { -> kostra main, void loop() { -> do while (1)', async
   assert.equal(lines(ed)[cur], '        PORTB |= (1 << PB5);');
 });
 
-test('auto: Serial -> uart + ponuka vytvorenia knižnice', async () => {
-  messages.length = 0;
+test('auto: Serial -> uart + knižnica sa doplní do projektu sama', async () => {
+  statuses.length = 0;
   const ed = open('#include <avr/io.h>\nint main(void) {\n    \n}', 2, 4);
   await type(ed, 'Serial.begin(9600);');
   assert.equal(lines(ed)[1], '#include "uart_arduino.h"');
   assert.equal(lines(ed)[3], '    uart_init(9600);');
   await tick(20);
-  assert.ok(messages.some((m) => /uart\.c/.test(m)), 'ponúkne vytvorenie uart.c');
+  assert.ok(fs.existsSync(path.join(tmp, 'src', 'uart.c')) && fs.existsSync(path.join(tmp, 'include', 'uart_arduino.h')));
+  assert.ok(statuses.some((m) => /pridané src\/uart\.c, include\/uart_arduino\.h/.test(m)), statuses.join(' | '));
 });
 
 test('auto: undo (reason) nespúšťa preklad, AVR kód sa nemení', async () => {
@@ -470,4 +473,84 @@ test('kalkulačka časovača: použitý časovač je na konci zoznamu s upozorne
   assert.deepEqual(shown.map((i) => i.o.timer), [1, 2, 0]);
   assert.match(shown[2].detail, /Timer0 už v kóde používaš/);
   assert.match(ed.document.text, /    ICR1 = 15999;\n/);
+});
+
+// ------------------------------------------------------------ 1.5.1: knižnica UART pri prvom použití
+function newProject(files = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avr-uart-'));
+  fs.writeFileSync(path.join(dir, 'platformio.ini'), '[env:uno]\nplatform = atmelavr\nboard = uno\n');
+  fs.mkdirSync(path.join(dir, 'src'));
+  for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); }
+  return dir;
+}
+function openIn(dir, text, line, ch) {
+  const ed = new Editor(new Doc(text, path.join(dir, 'src', 'main.c')));
+  ed.selection = new Selection(line, ch, line, ch);
+  vscode.window.activeTextEditor = ed;
+  return ed;
+}
+const exists = (dir, f) => fs.existsSync(path.join(dir, f));
+const MAIN = '#include <avr/io.h>\n\nint main(void) {\n    \n    while (1) {\n    }\n}';
+
+test('prvé uart_send_string: knižnica do projektu, #include a uart_init', async () => {
+  const dir = newProject();
+  statuses.length = 0;
+  const ed = openIn(dir, MAIN, 3, 4);
+  await type(ed, 'uart_send_string("ahoj");');
+  assert.ok(exists(dir, 'src/uart.c') && exists(dir, 'include/uart_arduino.h'));
+  assert.equal(fs.readFileSync(path.join(dir, 'src', 'uart.c'), 'utf8'), fs.readFileSync(path.join(__dirname, '..', 'templates', 'uart.c'), 'utf8'));
+  assert.deepEqual(lines(ed).slice(0, 6), ['#include <avr/io.h>', '#include "uart_arduino.h"', '', 'int main(void) {',
+    '    uart_init(9600);   ' + T.UART_AUTO_MARK, '    uart_send_string("ahoj");']);
+  assert.match(fs.readFileSync(path.join(dir, 'platformio.ini'), 'utf8'), /monitor_speed = 9600/);
+  assert.ok(statuses.some((m) => /pridané src\/uart\.c, include\/uart_arduino\.h/.test(m)));
+  await type(ed, '\nuart_send(\'x\');');
+  assert.equal(lines(ed).filter((l) => /uart_arduino\.h|uart_init/.test(l)).length, 2, 'druhýkrát nič nepridá');
+});
+
+test('projekt s vlastnou implementáciou UART: nič sa nepridá', async () => {
+  const dir = newProject({ 'src/moj_uart.c': '#include "moj_uart.h"\nvoid uart_init(uint32_t baud) { }\nvoid uart_send(uint8_t c) { }\n',
+    'include/moj_uart.h': 'void uart_init(uint32_t baud);\nvoid uart_send(uint8_t c);\n' });
+  const ed = openIn(dir, MAIN.replace('<avr/io.h>', '<avr/io.h>\n#include "moj_uart.h"'), 4, 4);
+  await type(ed, 'uart_send(\'x\');');
+  assert.ok(!exists(dir, 'src/uart.c') && !exists(dir, 'include/uart_arduino.h'));
+  assert.ok(!ed.document.text.includes('uart_arduino.h'));
+  assert.ok(ed.document.text.includes('uart_init(9600);'), 'uart_init sa doplní aj tak');
+});
+
+test('hlavička už je (v src): doplní len uart.c; autoUartLibrary = false: nič', async () => {
+  const dir = newProject({ 'src/uart_arduino.h': '#include <stdint.h>\nvoid uart_init(uint32_t baud);\n' });
+  const ed = openIn(dir, MAIN.replace('<avr/io.h>', '<avr/io.h>\n#include "uart_arduino.h"'), 4, 4);
+  await type(ed, 'uart_send(\'x\');');
+  assert.ok(exists(dir, 'src/uart.c') && !exists(dir, 'include/uart_arduino.h'));
+  const dir2 = newProject();
+  config.autoUartLibrary = false;
+  const ed2 = openIn(dir2, MAIN, 3, 4);
+  await type(ed2, 'uart_send(\'x\');');
+  assert.ok(!exists(dir2, 'src/uart.c') && !exists(dir2, 'include/uart_arduino.h'));
+  delete config.autoUartLibrary;
+});
+
+test('uloženie súboru s uart_* (napr. vložený kód) doplní knižnicu', async () => {
+  const dir = newProject();
+  const ed = openIn(dir, MAIN.replace('    \n', '    uart_init(9600);\n    uart_send_string("x");\n'), 0, 0);
+  L.save.forEach((f) => f(ed.document));
+  assert.ok(exists(dir, 'src/uart.c') && exists(dir, 'include/uart_arduino.h'));
+  const dir2 = newProject();
+  const ed2 = openIn(dir2, MAIN, 0, 0);
+  L.save.forEach((f) => f(ed2.document));
+  assert.ok(!exists(dir2, 'src/uart.c'), 'bez uart_* nič');
+});
+
+test('Alt+Enter: kód s uart_* bez knižnice – doplní knižnicu aj #include', async () => {
+  const dir = newProject();
+  const user = '#include <avr/io.h>\n\nint main(void) {\n    uart_send_string("x");\n    while (1) {\n    }\n}\n';
+  const fixed = '#include <avr/io.h>\n#include "uart_arduino.h"\n\nint main(void) {\n    uart_init(9600);   ' + T.UART_AUTO_MARK + '\n    uart_send_string("x");\n    while (1) {\n    }\n}\n';
+  lmModels = [Object.assign(fakeModel('auto', 'claude-fable-5.1'), { name: 'Auto' })];
+  lmReply = '```c\n' + fixed + '```';
+  lmPrompts.length = 0;
+  const ed = openIn(dir, user, 0, 0);
+  await cmds['arduinoAvr.fixWithAI']();
+  assert.ok(exists(dir, 'src/uart.c') && exists(dir, 'include/uart_arduino.h'));
+  assert.ok(lmPrompts[0].includes('#include "uart_arduino.h"') && lmPrompts[0].includes('uart_send_string(const char *text)'), 'model dostal kód už s include a API knižnice');
+  assert.equal(ed.document.text, fixed);
 });

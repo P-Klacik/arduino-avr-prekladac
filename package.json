@@ -2,7 +2,7 @@
   "name": "arduino-avr-prekladac",
   "displayName": "Arduino → AVR prekladač",
   "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -140,6 +140,11 @@
           "type": "boolean",
           "default": true,
           "description": "Pri prvom použití uart_send / uart_send_string / uart_receive (alebo Serial.print) doplniť uart_init(9600); na začiatok main() a monitor_speed = 9600 do platformio.ini."
+        },
+        "arduinoAvr.autoUartLibrary": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pri prvom použití uart_* (alebo Serial) doplniť do PlatformIO projektu src/uart.c a include/uart_arduino.h – len ak tam UART ešte nie je."
         },
         "arduinoAvr.convertSetupLoop": {
           "type": "boolean",
