@@ -143,7 +143,7 @@ Ručne: `Ctrl+Shift+P` → *Arduino→AVR: Skontrolovať aktualizácie*.
 1. Zvýš `version` v `package.json`, spusti testy (nižšie) a `python build_vsix.py`.
 2. `git commit` + `git push`, potom
    ```
-   gh release create v<verzia> dist/arduino-avr-prekladac.vsix dist/arduino-avr-prekladac-<verzia>.vsix dist/arduino-avr-prekladac-instalacia.zip --title v<verzia> --notes "..."
+   gh release create v<verzia> dist/arduino-avr-prekladac.vsix dist/arduino-avr-prekladac-<verzia>.vsix dist/arduino-avr-prekladac-instalacia.zip instalacia/aktualizuj.cmd --title v<verzia> --notes "..."
    ```
 3. Inštalácia z GitHubu: `powershell -ExecutionPolicy Bypass -File instalacia
 ainstaluj.ps1`.
