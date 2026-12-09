@@ -1,0 +1,170 @@
+# Arduino → AVR prekladač (VS Code)
+
+Píšeš ako v Arduine, v súbore sa objaví kód v štýle projektov z cvičení (priame registre ATmega328P).
+
+```c
+pinMode(13, OUTPUT);          →   DDRB |= (1 << PB5);
+digitalWrite(13, HIGH);       →   PORTB |= (1 << PB5);
+if (digitalRead(2) == LOW) {  →   if (!(PIND & (1 << PD2))) {
+delay(500);                   →   _delay_ms(500);          (+ #include <util/delay.h>)
+Serial.println("Ahoj");       →   uart_send_string("Ahoj\r\n");
+```
+
+## Ako to funguje
+
+| Režim | Správanie |
+|---|---|
+| **zapnutý** (predvolený) | Po napísaní `;` (pri `if`/`while` po `{` alebo Enter) sa riadok hneď prepíše. **Ctrl+Z** vráti pôvodný Arduino text. |
+| **vypnutý** | Nič sa neprepisuje samo. |
+
+Preklad zapneš / vypneš klávesom **§** (na slovenskej klávesnici vpravo vedľa `ô`) alebo kliknutím na malé **AVR**
+vpravo dole v stavovom riadku (`⟳ AVR` = zapnutý, `⊘ AVR` = vypnutý). Znak `§` sa do kódu nevloží.
+Iný kláves nastavíš v `arduinoAvr.toggleKey`.
+
+Vždy funguje aj:
+- **podržanie myši** nad registrom/bitom (`PORTB`, `PB5`, `EICRA`, `TCCR1B`, `ADCSRA`, …) – vysvetlenie + čo robí
+  celý riadok v Arduino jazyku; nad Arduino príkazom ukáže preklad,
+- **Ctrl+.** na riadku → *Preložiť riadok* / *Preložiť celý súbor*,
+- pravé tlačidlo → **Preložiť súbor / výber z Arduina na AVR** (prerobí aj `setup()`/`loop()` na `main()` + `while (1)`).
+
+Pri písaní `void setup() {` sa vytvorí kostra `int main(void) { … while (1) { … } }`
+a keď potom zo zvyku napíšeš `void loop() {`, kurzor sa len presunie do `while (1)`.
+
+Chýbajúce `#include` a pomocné funkcie (`adc_read`, `millis_avr`, obsluha `ISR` pre `attachInterrupt`)
+sa doplnia na začiatok súboru. Ak použiješ `Serial` a projekt nemá `uart.c` + `uart_arduino.h`,
+rozšírenie ponúkne ich vytvorenie (tá istá knižnica ako v cv06–cv09).
+
+**UART sa zapne sám:** keď prvýkrát použiješ `uart_send`, `uart_send_string`, `uart_receive` (napíšeš ich priamo
+alebo vzniknú z `Serial.print`…) a v súbore ešte nie je `uart_init(...)`, na začiatok `main()` pribudne
+`uart_init(9600);` a do `platformio.ini` riadok `monitor_speed = 9600`. Ak neskôr napíšeš `Serial.begin(115200);`,
+automaticky vložený riadok sa nahradí a rozšírenie upozorní, že treba zmeniť aj `monitor_speed`.
+
+## Oprava chýb cez Copilot (Alt+Enter)
+
+V C súbore stlač **Alt+Enter**. Copilot prejde celý súbor, z kódu, komentárov a názvov odhadne, čo má program
+robiť, a opraví chyby – napr. chýbajúci `uart_init`, zátvorky pri `&= ~`, chýbajúce `volatile`, výpisy v `ISR`,
+podmienky, ktoré sa vykonávajú stále dokola. Prepíšu sa **len zmenené riadky**, bez okien a výpisov; počas práce
+sa pri **AVR** v stavovom riadku točí ikonka. **Ctrl+Z** vráti celú opravu naraz, druhé Alt+Enter počas behu ju zruší.
+
+- Treba byť vo VS Code prihlásený do GitHub Copilot (stačí Copilot Free). Pri prvom použití sa VS Code raz opýta,
+  či rozšírenie smie používať Copilot – zvoľ **Allow**.
+- Model: predvolene rýchly (`mini` / `flash` / `haiku`); iný nastavíš v `arduinoAvr.ai.model` (napr. `gpt-4.1`).
+- Poistky: odpoveď, ktorá je výrazne kratšia ako pôvodný kód alebo používa Arduino framework, sa zahodí.
+  Ak počas opravy píšeš, oprava sa neaplikuje (stlač Alt+Enter znova).
+- Model sa môže mýliť – zmeny si prezri (napr. Ctrl+Z / Ctrl+Shift+Z na porovnanie). Skratku zmeníš v *Keyboard Shortcuts*
+  (príkaz *Arduino→AVR: Opraviť chyby v celom súbore*).
+
+## Čo vie preložiť
+
+| Arduino | AVR |
+|---|---|
+| `pinMode(p, OUTPUT / INPUT / INPUT_PULLUP)` | `DDRx`, `PORTx` |
+| `digitalWrite(p, HIGH / LOW / premenná / !digitalRead(p))` | `PORTx \|=`, `&= ~`, `^=` |
+| `digitalRead(p)` (aj `== LOW`, `!`, v priradení) | `PINx & (1 << Pxn)` |
+| `delay`, `delayMicroseconds` (konštanta aj premenná) | `_delay_ms`, `_delay_us` |
+| `Serial.begin/print/println/write/read/available` | `uart_*`, `sprintf` |
+| `analogRead(A0..A5)` | `adc_read(n)` |
+| `analogWrite(3, 5, 6, 9, 10, 11, v)` | nastavenie časovača + `OCRxx = v` |
+| `attachInterrupt(digitalPinToInterrupt(2/3), f, RISING/FALLING/CHANGE/LOW)`, `detachInterrupt` | `EICRA`, `EIMSK`, `sei()`, `ISR(INTx_vect)` |
+| `interrupts()`, `noInterrupts()` | `sei()`, `cli()` |
+| `millis()` | `millis_avr()` (Timer2) |
+| `Servo s; s.attach(9/10); s.write(uhol); s.writeMicroseconds(us)` | Timer1, režim 14, `OCR1A/B` |
+| `bitSet`, `bitClear`, `bitRead`, `byte`, `boolean`, `bool`, `true`/`false` | bitové operácie, `uint8_t` |
+| `map(x, a, b, c, d)`, `constrain(x, a, b)` | vzorec (`(long)x * 255 / 1023`), podmienený výraz |
+| `#include <Arduino.h>` / `<Servo.h>` | `#include <avr/io.h>` / odstráni |
+
+Pin môže byť číslo, `A0`–`A5`, `LED_BUILTIN` alebo konštanta zo súboru (`const int led = 13;`, `#define TL 2`).
+Ak sa pin nedá zistiť (napr. parameter funkcie), riadok zostane nezmenený.
+
+**Obmedzenia:** `millis()` používa Timer2 → nekombinuj s `analogWrite(3/11)`. `Servo` a `analogWrite(9/10)` zdieľajú
+Timer1. `pulseIn`, `tone`, `String` sa neprekladajú (pozri kapitolu 9 materiálov). `Serial.print(float)` vypíše iba celú časť.
+
+## Skratky pre prerušenia (`isr_…`)
+
+Nie sú to Arduino príkazy, ale skratky tohto prekladača. Stačí si pamätať **`isr`**: po napísaní `isr` ti
+VS Code ponúkne všetky štyri (vyber šípkami, Tab skáče medzi parametrami). Po napísaní `;` sa skratka prepíše
+na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej napíšeš, čo sa má stať.
+
+| Skratka | Čo urobí | Obsluha, ktorá pribudne |
+|---|---|---|
+| `isr_pin(2, FALLING);` | prerušenie z pinu; D2/D3 → `INT0`/`INT1`, **ktorýkoľvek iný pin** → pin-change (`PCICR`, `PCMSKx`) | `ISR(INT0_vect)`, `ISR(PCINTx_vect)` |
+| `isr_casovac(500);` | Timer1 (CTC) vyvolá prerušenie každých 500 ms (1 – 4194 ms) | `ISR(TIMER1_COMPA_vect)` |
+| `isr_adc(A0);` | ADC meria stále dookola, posledná hodnota je v `adc_hodnota` | `ISR(ADC_vect)` |
+| `isr_uart();` | prerušenie pri prijatí znaku; znak v `prijaty_znak`, `novy_znak = 1` | `ISR(USART_RX_vect)` |
+
+- Hrana pri `isr_pin`: `FALLING` (predvolená – stlačenie tlačidla s pull-up), `RISING`, `CHANGE`, `LOW`.
+  Pin môže byť číslo, `A0`–`A5` aj konštanta (`isr_pin(TLACIDLO);`). Pull-up si zapni sám: `pinMode(p, INPUT_PULLUP);`.
+- Pin-change prerušenie (piny okrem D2/D3) sa volá pri **každej** zmene; prekladač preto do `ISR` vloží
+  `if` so správnou hranou. Viac pinov na jednom porte zdieľa jeden `ISR` – podmienku pre ďalší pin dopíš do neho.
+- `sei();` sa pridá len raz. Premenné, ktoré meníš v `ISR` a čítaš v `main`, musia byť `volatile`.
+- `isr_casovac` zaberá Timer1 → nekombinuj s `Servo` ani `analogWrite(9/10)`. `isr_adc` nekombinuj s `analogRead`.
+- `isr_uart` potrebuje zapnutý UART (`Serial.begin(9600);` pred ním).
+
+## Nastavenia (`Ctrl+,` → hľadaj „Arduino → AVR“)
+
+| Nastavenie | Predvolené | Význam |
+|---|---|---|
+| `arduinoAvr.mode` | `auto` | `auto` (zapnutý) / `off` (vypnutý) |
+| `arduinoAvr.toggleKey` | `§` | znak, ktorý zapína / vypína preklad (prázdne = nič) |
+| `arduinoAvr.bitNames` | `P` | `PB5` alebo `DDB5`/`PORTB5`/`PINB5` |
+| `arduinoAvr.keepOriginalAsComment` | `false` | ponechať `// digitalWrite(13, HIGH);` za prekladom |
+| `arduinoAvr.autoIncludes` | `true` | dopĺňať `#include` a pomocné funkcie |
+| `arduinoAvr.autoUartInit` | `true` | `uart_init(9600);` a `monitor_speed = 9600` pri prvom použití UART |
+| `arduinoAvr.convertSetupLoop` | `true` | kostra `main` pri písaní `void setup() {` |
+| `arduinoAvr.hover` | `true` | vysvetlenia pri podržaní myši |
+| `arduinoAvr.statusBar` | `true` | položka „AVR“ v stavovom riadku |
+| `arduinoAvr.ai.model` | (rýchly) | model Copilotu pre Alt+Enter |
+| `arduinoAvr.checkUpdates` | `true` | raz za deň skontrolovať novú verziu na GitHube |
+
+## Inštalácia a aktualizácie (GitHub)
+
+Zdroj: <https://github.com/P-Klacik/arduino-avr-prekladac> → **Releases**.
+
+Na akomkoľvek počítači s VS Code – PowerShell, jeden príkaz:
+```
+irm https://raw.githubusercontent.com/P-Klacik/arduino-avr-prekladac/main/instalacia/nainstaluj.ps1 | iex
+```
+Alebo z Releases stiahni `arduino-avr-prekladac-instalacia.zip`, rozbaľ a dvakrát klikni na **`nainstaluj.cmd`**
+(stiahne najnovšiu verziu; bez internetu nainštaluje `.vsix` z balíka). Ručne: Extensions → `⋯` → **Install from VSIX…**
+
+Rozšírenie raz za deň pozrie na GitHub a ak je novšia verzia, ponúkne **Aktualizovať** (vypneš v `arduinoAvr.checkUpdates`).
+Ručne: `Ctrl+Shift+P` → *Arduino→AVR: Skontrolovať aktualizácie*.
+
+## Nové vydanie
+
+1. Zvýš `version` v `package.json`, spusti testy (nižšie) a `python build_vsix.py`.
+2. `git commit` + `git push`, potom
+   ```
+   gh release create v<verzia> dist/arduino-avr-prekladac.vsix dist/arduino-avr-prekladac-<verzia>.vsix dist/arduino-avr-prekladac-instalacia.zip --title v<verzia> --notes "..."
+   ```
+3. Inštalácia z GitHubu: `powershell -ExecutionPolicy Bypass -File instalacia
+ainstaluj.ps1`.
+
+Odinštalovanie: panel Extensions → Arduino → AVR prekladač → Uninstall.
+
+## Testy
+
+Bez inštalácie Node.js sa dajú spustiť cez Electron z VS Code (PowerShell):
+```
+$env:ELECTRON_RUN_AS_NODE=1
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\translator.test.js
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\extension.mock.test.js
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\oprava.test.js
+```
+`test/compile_check.js <priečinok>` preloží ukážkové sketche do `.c` súborov, ktoré sa dajú skompilovať `avr-gcc`.
+
+Test v skutočnom VS Code (otvorí sa a zavrie samostatné okno; výsledok v `test/integration/result.json`):
+```
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" --user-data-dir "$env:TEMP\avr-test-user" `
+  --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD\test\integration\index.js"
+```
+
+## Súbory
+
+- `translator.js` – samotný preklad (bez závislosti na VS Code)
+- `registers.js` – texty nápovedy k registrom
+- `extension.js` – napojenie na editor (písanie, kláves §, uart_init, Alt+Enter, hover, príkazy, stavový riadok)
+- `oprava.js` – oprava cez Copilot: prompt, spracovanie odpovede, minimálne zmeny riadkov
+- `aktualizacia.js` – kontrola a stiahnutie novej verzie z GitHub Releases
+- `instalacia/` – inštalačné skripty (`nainstaluj.ps1/.cmd/.sh`) a `NAVOD.txt`
+- `templates/` – knižnica UART, ktorú rozšírenie vie vložiť do projektu

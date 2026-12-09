@@ -1,0 +1,35 @@
+﻿Arduino → AVR prekladač – inštalácia a aktualizácia
+====================================================
+
+Zdroj: https://github.com/P-Klacik/arduino-avr-prekladac  (časť Releases)
+
+Potrebuješ: Visual Studio Code (https://code.visualstudio.com).
+Na kompiláciu a nahrávanie do Arduina ešte rozšírenie PlatformIO IDE.
+Na opravu kódu (Alt+Enter) treba byť vo VS Code prihlásený do GitHub Copilot (stačí Copilot Free).
+
+NAJRÝCHLEJŠIE (bez sťahovania súborov) – PowerShell, vlož a stlač Enter:
+  irm https://raw.githubusercontent.com/P-Klacik/arduino-avr-prekladac/main/instalacia/nainstaluj.ps1 | iex
+
+ALEBO z tohto balíka:
+1. Rozbaľ celý .zip.
+2. Dvakrát klikni na  nainstaluj.cmd  (stiahne najnovšiu verziu z GitHubu;
+   bez internetu nainštaluje .vsix z tohto priečinka).
+   macOS / Linux: v termináli  sh nainstaluj.sh
+3. Zavri VS Code a otvor ho znova.
+
+Ručne: VS Code → Extensions (Ctrl+Shift+X) → „⋯“ → Install from VSIX… → vyber .vsix.
+
+Kontrola: otvor .c súbor, vpravo dole musí byť  ⟳ AVR.
+
+Aktualizácie: VS Code raz za deň pozrie na GitHub a ponúkne „Aktualizovať“.
+Ručne: Ctrl+Shift+P → „Arduino→AVR: Skontrolovať aktualizácie“.
+
+Používanie v skratke
+- Arduino príkazy sa po ; prepíšu na registre (Ctrl+Z vráti).
+- § zapne / vypne preklad (znak sa nevloží).
+- Alt+Enter: Copilot prejde celý súbor, opraví chyby a zmenené riadky prepíše
+  (počas práce sa v stavovom riadku točí ikonka pri AVR; Ctrl+Z vráti celú opravu).
+- Pri prvom uart_send / uart_send_string / uart_receive sa doplní uart_init(9600);
+  a monitor_speed = 9600 do platformio.ini.
+
+Odinštalovanie: Extensions → Arduino → AVR prekladač → Uninstall.

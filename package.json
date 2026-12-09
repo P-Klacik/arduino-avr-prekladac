@@ -1,0 +1,181 @@
+{
+  "name": "arduino-avr-prekladac",
+  "displayName": "Arduino → AVR prekladač",
+  "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
+  "version": "1.3.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/P-Klacik/arduino-avr-prekladac"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Education",
+    "Other"
+  ],
+  "keywords": [
+    "avr",
+    "atmega328p",
+    "arduino",
+    "platformio",
+    "registre"
+  ],
+  "activationEvents": [
+    "onLanguage:c",
+    "onLanguage:cpp",
+    "onLanguage:arduino"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "arduinoAvr.translateLine",
+        "title": "Preložiť riadok na AVR registre",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.translateFile",
+        "title": "Preložiť súbor / výber z Arduina na AVR",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.toggle",
+        "title": "Zapnúť / vypnúť automatický preklad (kláves §)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.createUartLibrary",
+        "title": "Vytvoriť v projekte knižnicu UART (uart.c + uart_arduino.h)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.fixWithAI",
+        "title": "Opraviť chyby v celom súbore (Copilot, Alt+Enter)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.checkUpdates",
+        "title": "Skontrolovať aktualizácie (GitHub)",
+        "category": "Arduino→AVR"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "arduinoAvr.translateFile",
+          "when": "editorLangId == c || editorLangId == cpp || editorLangId == arduino",
+          "group": "1_modification@90"
+        }
+      ]
+    },
+    "snippets": [
+      {
+        "language": "c",
+        "path": "./snippets/isr.code-snippets"
+      },
+      {
+        "language": "cpp",
+        "path": "./snippets/isr.code-snippets"
+      }
+    ],
+    "configuration": {
+      "title": "Arduino → AVR prekladač",
+      "properties": {
+        "arduinoAvr.mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Po napísaní ; (alebo { a Enter) sa Arduino príkaz hneď prepíše na registre. Ctrl+Z vráti pôvodný text.",
+            "Automatický preklad vypnutý (ostáva nápoveda, Ctrl+. a príkazy)."
+          ],
+          "default": "auto",
+          "description": "Či sa počas písania prekladá. Prepína sa klávesom § (nastavenie toggleKey) alebo kliknutím na AVR v stavovom riadku."
+        },
+        "arduinoAvr.toggleKey": {
+          "type": "string",
+          "default": "§",
+          "description": "Znak, ktorého napísanie v C súbore zapne / vypne automatický preklad (znak sa do kódu nevloží). Prázdne = vypnuté."
+        },
+        "arduinoAvr.bitNames": {
+          "type": "string",
+          "enum": [
+            "P",
+            "register"
+          ],
+          "enumDescriptions": [
+            "Krátke názvy bitov: PB5, PD2 (ako väčšina projektov).",
+            "Názvy podľa registra: DDB5, PORTB5, PINB5 (ako cv02a/cv02b)."
+          ],
+          "default": "P",
+          "description": "Štýl názvov bitov v preklade."
+        },
+        "arduinoAvr.keepOriginalAsComment": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pôvodný Arduino príkaz ponechať za prekladom ako komentár (// digitalWrite(13, HIGH);)."
+        },
+        "arduinoAvr.autoIncludes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automaticky doplniť chýbajúce #include a pomocné funkcie (adc_read, millis_avr, ISR pre attachInterrupt)."
+        },
+        "arduinoAvr.autoUartInit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pri prvom použití uart_send / uart_send_string / uart_receive (alebo Serial.print) doplniť uart_init(9600); na začiatok main() a monitor_speed = 9600 do platformio.ini."
+        },
+        "arduinoAvr.convertSetupLoop": {
+          "type": "boolean",
+          "default": true,
+          "description": "Po napísaní 'void setup() {' vytvoriť kostru int main(void) { ... while (1) { ... } }; 'void loop() {' presunie kurzor do while (1)."
+        },
+        "arduinoAvr.hover": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pri podržaní myši vysvetliť registre/bity a ukázať Arduino ekvivalent riadku."
+        },
+        "arduinoAvr.statusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Zobraziť v stavovom riadku malú položku 'AVR' (kliknutím sa preklad zapne / vypne)."
+        },
+        "arduinoAvr.languages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "c",
+            "cpp",
+            "arduino"
+          ],
+          "description": "Jazyky (languageId), v ktorých prekladač pracuje."
+        },
+        "arduinoAvr.ai.model": {
+          "type": "string",
+          "default": "",
+          "description": "Model Copilotu pre opravu (Alt+Enter) – časť názvu, napr. gpt-4.1, gpt-5-mini, claude-sonnet. Prázdne = rýchly model (mini / flash / haiku), ak je dostupný."
+        },
+        "arduinoAvr.checkUpdates": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pri spustení (najviac raz za deň) skontrolovať novú verziu na GitHube (P-Klacik/arduino-avr-prekladac) a ponúknuť aktualizáciu."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "arduinoAvr.fixWithAI",
+        "key": "alt+enter",
+        "when": "editorTextFocus && !editorReadonly && (editorLangId == c || editorLangId == cpp || editorLangId == arduino) && !suggestWidgetVisible && !inlineSuggestionVisible && !findWidgetVisible"
+      }
+    ]
+  }
+}

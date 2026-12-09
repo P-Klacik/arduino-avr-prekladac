@@ -1,0 +1,4 @@
+dist/
+test/integration/result.json
+__pycache__/
+*.vsix

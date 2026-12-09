@@ -1,0 +1,598 @@
+'use strict';
+/*
+ * Arduino → AVR prekladač – VS Code rozšírenie.
+ *
+ * Režimy (nastavenie arduinoAvr.mode, prepínanie klávesom § alebo kliknutím na "AVR" v stavovom riadku):
+ *   auto – po napísaní ";" (alebo "{", Enter) sa Arduino príkaz na riadku hneď prepíše na registre
+ *   off  – nič sa neprekladá automaticky (ostáva nápoveda, Ctrl+. a príkazy)
+ *
+ * Pri prvom použití uart_send / uart_send_string / uart_receive doplní uart_init(9600); na začiatok main()
+ * a monitor_speed = 9600 do platformio.ini.
+ *
+ * Alt+Enter: Copilot (vscode.lm) prejde celý súbor, opraví chyby a zmenené riadky potichu prepíše (Ctrl+Z vráti).
+ * Aktualizácie: GitHub Releases (aktualizacia.js), kontrola pri spustení najviac raz za deň.
+ */
+const vscode = require('vscode');
+const fs = require('fs');
+const path = require('path');
+const T = require('./translator');
+const R = require('./registers');
+const O = require('./oprava');
+const U = require('./aktualizacia');
+
+const SECTION = 'arduinoAvr';
+const ARDUINO_WORDS = new Set([
+  'pinMode', 'digitalWrite', 'digitalRead', 'analogRead', 'analogWrite', 'delay', 'delayMicroseconds', 'millis',
+  'attachInterrupt', 'detachInterrupt', 'digitalPinToInterrupt', 'interrupts', 'noInterrupts', 'Serial', 'begin', 'print',
+  'println', 'write', 'read', 'available', 'attach', 'writeMicroseconds', 'bitSet', 'bitClear', 'bitRead', 'byte',
+  'boolean', 'Servo', 'HIGH', 'LOW', 'OUTPUT', 'INPUT', 'INPUT_PULLUP', 'RISING', 'FALLING', 'CHANGE',
+]);
+const SETUP_LOOP_INFO = '**setup() / loop()** – v AVR C neexistujú. Píše sa:\n\n```c\nint main(void) {\n    // setup – raz\n    while (1) {\n        // loop – stále dokola\n    }\n}\n```';
+
+let applying = false;
+let statusItem;
+let fixRunning = null;          // CancellationTokenSource bežiacej opravy
+let extContext = null;
+const promptedUart = new Set();
+const promptedSpeed = new Set();
+
+const cfg = () => vscode.workspace.getConfiguration(SECTION);
+// staršie nastavenie "hint" (režim návrh bol odstránený) sa berie ako "auto"
+const getMode = () => (cfg().get('mode', 'auto') === 'off' ? 'off' : 'auto');
+const isTarget = (doc) => !!doc && cfg().get('languages', ['c', 'cpp', 'arduino']).includes(doc.languageId);
+const eolOf = (doc) => (doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
+const options = (doc) => ({
+  text: doc.getText(),
+  bitStyle: cfg().get('bitNames', 'P'),
+  keepOriginal: cfg().get('keepOriginalAsComment', false),
+});
+
+// ------------------------------------------------------------------ vkladanie #include / pomocných funkcií
+
+function planFor(doc, needs) {
+  if (!needs || !cfg().get('autoIncludes', true)) return null;
+  return T.planInsertions(doc.getText(), needs);
+}
+
+async function insertPlan(editor, plan, closeUndo = true) {
+  if (!plan) return;
+  const doc = editor.document;
+  const eol = eolOf(doc);
+  let pos = new vscode.Position(plan.line, 0);
+  let text = plan.lines.join(eol) + eol;
+  if (plan.line >= doc.lineCount) {
+    pos = doc.lineAt(doc.lineCount - 1).range.end;
+    text = eol + plan.lines.join(eol);
+  }
+  await editor.edit((eb) => eb.insert(pos, text), { undoStopBefore: false, undoStopAfter: closeUndo });
+}
+
+// ------------------------------------------------------------------ knižnica UART
+
+function findProjectRoot(file) {
+  let dir = path.dirname(file);
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(dir, 'platformio.ini'))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+function createUartFiles(root) {
+  const created = [];
+  const pairs = [['uart.c', path.join(root, 'src', 'uart.c')], ['uart_arduino.h', path.join(root, 'include', 'uart_arduino.h')]];
+  for (const [tpl, dest] of pairs) {
+    if (fs.existsSync(dest)) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'templates', tpl), dest);
+    created.push(path.relative(root, dest));
+  }
+  return created;
+}
+
+function maybeOfferUart(doc, needs) {
+  if (!needs || !needs.includes.has('uart') || doc.uri.scheme !== 'file') return;
+  const root = findProjectRoot(doc.uri.fsPath);
+  if (!root || promptedUart.has(root) || fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) return;
+  promptedUart.add(root);
+  vscode.window
+    .showInformationMessage('Preklad Serial → uart_* potrebuje v projekte src/uart.c a include/uart_arduino.h.', 'Vytvoriť')
+    .then((a) => {
+      if (a !== 'Vytvoriť') return;
+      const c = createUartFiles(root);
+      vscode.window.setStatusBarMessage(c.length ? 'AVR: vytvorené ' + c.join(', ') : 'AVR: knižnica UART už existuje', 4000);
+    });
+}
+
+// ------------------------------------------------------------------ uart_init + monitor_speed
+
+function ensureMonitorSpeed(doc) {
+  if (doc.uri.scheme !== 'file') return;
+  const root = findProjectRoot(doc.uri.fsPath);
+  if (!root) return;
+  const ini = path.join(root, 'platformio.ini');
+  const m = /\buart_init\s*\(\s*(\d+)\s*[uUlL]*\s*\)/.exec(T.maskLiterals(doc.getText()));
+  const baud = m ? Number(m[1]) : 9600;
+  let text;
+  try { text = fs.readFileSync(ini, 'utf8'); } catch (_) { return; }
+  const write = (next, msg) => {
+    const open = (vscode.workspace.textDocuments || []).find((d) => d.uri && d.uri.fsPath === ini);
+    if (open && open.isDirty) {
+      vscode.window.showWarningMessage(`Nastav v platformio.ini monitor_speed = ${baud} (súbor má neuložené zmeny).`);
+      return;
+    }
+    fs.writeFileSync(ini, next, 'utf8');
+    vscode.window.setStatusBarMessage(msg, 4000);
+  };
+  const next = T.planMonitorSpeed(text, baud);
+  if (next) { write(next, `AVR: do platformio.ini doplnené monitor_speed = ${baud}`); return; }
+  // monitor_speed už je, ale iná rýchlosť ako v uart_init -> ponúknuť opravu (raz za reláciu)
+  const cur = T.monitorSpeedOf(text);
+  const key = `${ini}|${baud}`;
+  if (cur === null || cur === baud || promptedSpeed.has(key)) return;
+  promptedSpeed.add(key);
+  vscode.window
+    .showWarningMessage(`platformio.ini má monitor_speed = ${cur}, ale program používa uart_init(${baud}). Sériový monitor by ukazoval nezmysly.`, `Nastaviť ${baud}`)
+    .then((a) => {
+      if (!a) return;
+      let t;
+      try { t = fs.readFileSync(ini, 'utf8'); } catch (_) { return; }
+      const fixed = T.planMonitorSpeed(t, baud, true);
+      if (fixed) write(fixed, `AVR: monitor_speed = ${baud}`);
+    });
+}
+
+/** Pri prvom použití UART funkcie doplní uart_init(9600); do main() a monitor_speed do platformio.ini. */
+async function ensureUartInit(editor, closeUndo = true) {   // vlastný krok Ctrl+Z
+  if (!cfg().get('autoUartInit', true)) return;
+  const doc = editor.document;
+  const plan = T.planUartInit(doc.getText());
+  if (plan) {
+    const eol = eolOf(doc);
+    applying = true;
+    try {
+      await editor.edit((eb) => eb.insert(new vscode.Position(plan.line, 0), plan.text + eol),
+        { undoStopBefore: true, undoStopAfter: closeUndo });
+    } finally { applying = false; }
+    vscode.window.setStatusBarMessage('AVR: doplnené uart_init(9600); na začiatok main()', 4000);
+  }
+  if (/\buart_(?:init|send_string|send|receive)\s*\(/.test(T.maskLiterals(editor.document.getText()))) {
+    ensureMonitorSpeed(editor.document);
+  }
+}
+
+/** Ak preklad vytvoril uart_init(...) (Serial.begin), odstráni skôr automaticky vložený uart_init(9600). */
+async function dropAutoUartInit(editor, keepLine) {
+  const idx = T.findAutoUartInit(editor.document.getText());
+  if (idx < 0 || idx === keepLine) return;
+  applying = true;
+  try {
+    await editor.edit((eb) => eb.delete(editor.document.lineAt(idx).rangeIncludingLineBreak), { undoStopBefore: false, undoStopAfter: true });
+  } finally { applying = false; }
+}
+
+// ------------------------------------------------------------------ preklad riadku
+
+async function translateLineAt(editor, lineNo) {
+  const doc = editor.document;
+  if (lineNo < 0 || lineNo >= doc.lineCount) return false;
+  const line = doc.lineAt(lineNo);
+  const res = T.translateLine(line.text, options(doc));
+  if (!res) return false;
+  const eol = eolOf(doc);
+  const cur = editor.selection.active;
+  const fromEnd = cur.line === lineNo ? line.text.length - cur.character : null;
+  const plan = planFor(doc, res.needs);
+
+  applying = true;
+  try {
+    let ok;
+    if (res.lines.length === 0) {
+      ok = await editor.edit((eb) => eb.delete(line.rangeIncludingLineBreak), { undoStopBefore: true, undoStopAfter: !plan });
+    } else {
+      ok = await editor.edit((eb) => eb.replace(line.range, res.lines.join(eol)), { undoStopBefore: true, undoStopAfter: !plan });
+      if (ok && fromEnd !== null) {
+        const last = lineNo + res.lines.length - 1;
+        const len = editor.document.lineAt(last).text.length;
+        const ch = res.lines.length === 1 ? Math.max(0, len - fromEnd) : len;
+        editor.selection = new vscode.Selection(last, ch, last, ch);
+      }
+    }
+    if (!ok) return false;
+    // plán prepočítame na novom texte (riadky sa mohli posunúť)
+    await insertPlan(editor, planFor(editor.document, res.needs));
+  } finally {
+    applying = false;
+  }
+  if (res.lines.some((l) => /\buart_init\s*\(/.test(l))) await dropAutoUartInit(editor);
+  if (res.needs.includes.has('uart')) await ensureUartInit(editor);
+  maybeOfferUart(doc, res.needs);
+  return true;
+}
+
+/** Riadok napísaný priamo v AVR (napr. uart_send_string(...);) – nič sa neprekladá, len sa doplní uart_init. */
+async function afterPlainLine(editor, lineNo) {
+  const doc = editor.document;
+  if (lineNo < 0 || lineNo >= doc.lineCount) return;
+  if (/\buart_(?:send_string|send|receive|init)\s*\(/.test(T.maskLiterals(doc.lineAt(lineNo).text))) await ensureUartInit(editor);
+}
+
+// ------------------------------------------------------------------ setup() / loop() počas písania
+
+async function handleBrace(editor, lineNo) {
+  const doc = editor.document;
+  if (lineNo >= doc.lineCount) return;
+  const text = doc.lineAt(lineNo).text;
+  if (cfg().get('convertSetupLoop', true)) {
+    const eol = eolOf(doc);
+    const unit = editor.options.insertSpaces === false ? '\t' : ' '.repeat(Number(editor.options.tabSize) || 4);
+    let m = /^([ \t]*)void\s+setup\s*\(\s*(?:void)?\s*\)\s*\{\s*\}?\s*$/.exec(text);
+    if (m && !/\bint\s+main\s*\(/.test(doc.getText())) {
+      const ind = m[1];
+      const lines = [`${ind}int main(void) {`, `${ind}${unit}`, '', `${ind}${unit}while (1) {`, `${ind}${unit}${unit}`, `${ind}${unit}}`, `${ind}}`];
+      const needs = T.newNeeds();
+      needs.includes.add('avr/io.h');
+      const plan = planFor(doc, needs);
+      applying = true;
+      try {
+        await editor.edit((eb) => eb.replace(doc.lineAt(lineNo).range, lines.join(eol)), { undoStopBefore: true, undoStopAfter: !plan });
+        const c = (ind + unit).length;
+        editor.selection = new vscode.Selection(lineNo + 1, c, lineNo + 1, c);
+        await insertPlan(editor, planFor(editor.document, needs));
+      } finally { applying = false; }
+      vscode.window.setStatusBarMessage('AVR: setup() → int main(void), loop() → while (1)', 4000);
+      return;
+    }
+    m = /^([ \t]*)void\s+loop\s*\(\s*(?:void)?\s*\)\s*\{\s*\}?\s*$/.exec(text);
+    if (m) {
+      let wl = -1;
+      for (let i = 0; i < doc.lineCount; i++) {
+        if (i !== lineNo && /^\s*while\s*\(\s*1\s*\)\s*\{\s*$/.test(doc.lineAt(i).text)) { wl = i; break; }
+      }
+      if (wl >= 0) {
+        applying = true;
+        try {
+          await editor.edit((eb) => eb.delete(doc.lineAt(lineNo).rangeIncludingLineBreak), { undoStopBefore: true, undoStopAfter: true });
+          if (wl > lineNo) wl--;
+          const d = editor.document;
+          const body = d.lineAt(wl + 1);
+          if (body.text.trim() === '') {
+            editor.selection = new vscode.Selection(wl + 1, body.text.length, wl + 1, body.text.length);
+          } else {
+            const ind = /^[ \t]*/.exec(d.lineAt(wl).text)[0] + unit;
+            await editor.edit((eb) => eb.insert(d.lineAt(wl).range.end, eol + ind), { undoStopBefore: false, undoStopAfter: true });
+            editor.selection = new vscode.Selection(wl + 1, ind.length, wl + 1, ind.length);
+          }
+          editor.revealRange(editor.selection);
+        } finally { applying = false; }
+        vscode.window.setStatusBarMessage('AVR: loop() = telo while (1) v main()', 4000);
+        return;
+      }
+    }
+  }
+  await translateLineAt(editor, lineNo);
+}
+
+// ------------------------------------------------------------------ udalosti počas písania (režim auto)
+
+async function toggleKeyPressed(editor, range) {
+  applying = true;
+  try {
+    // zmaže napísaný znak § (bez samostatného kroku Ctrl+Z)
+    await editor.edit((eb) => eb.delete(range), { undoStopBefore: false, undoStopAfter: false });
+  } finally { applying = false; }
+  await toggleMode();
+}
+
+function onDocumentChange(e) {
+  if (applying || e.reason) return;
+  const doc = e.document;
+  if (!isTarget(doc) || e.contentChanges.length !== 1) return;
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document !== doc) return;
+  const ch = e.contentChanges[0];
+  const lineNo = ch.range.start.line;
+  const key = cfg().get('toggleKey', '§');
+  if (key && ch.text === key && ch.rangeLength === 0) {
+    const start = ch.range.start;
+    const range = new vscode.Range(start, new vscode.Position(start.line, start.character + key.length));
+    setTimeout(() => { toggleKeyPressed(editor, range).catch((err) => console.error('[arduino-avr]', err)); }, 0);
+    return;
+  }
+  if (getMode() !== 'auto') return;
+  const translateOrUart = async () => {
+    if (!(await translateLineAt(editor, lineNo))) await afterPlainLine(editor, lineNo);
+  };
+  let action = null;
+  if (ch.text === ';' && ch.rangeLength === 0) action = translateOrUart;
+  else if (/^(\r?\n[ \t]*)+$/.test(ch.text)) action = translateOrUart;
+  else if (ch.text === '{' || ch.text === '{}') action = () => handleBrace(editor, lineNo);
+  if (!action) return;
+  // počkáme, kým VS Code dokončí vlastné úpravy (automatické zátvorky, odsadenie)
+  setTimeout(() => {
+    if (vscode.window.activeTextEditor !== editor || applying) return;
+    action().catch((err) => console.error('[arduino-avr]', err));
+  }, 0);
+}
+
+// ------------------------------------------------------------------ preklad celého súboru / výberu
+
+async function translateFile() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) return;
+  const doc = editor.document;
+  const eol = eolOf(doc);
+  const sel = editor.selection;
+  const opts = options(doc);
+  applying = true;
+  try {
+    if (!sel.isEmpty) {
+      const start = sel.start.line;
+      const end = sel.end.character === 0 && sel.end.line > start ? sel.end.line - 1 : sel.end.line;
+      const out = [];
+      const needs = T.newNeeds();
+      for (let i = start; i <= end; i++) {
+        const r = T.translateLine(doc.lineAt(i).text, opts);
+        if (r) { out.push(...r.lines); T.mergeNeeds(needs, r.needs); } else out.push(doc.lineAt(i).text);
+      }
+      const range = new vscode.Range(start, 0, end, doc.lineAt(end).text.length);
+      const plan = planFor(doc, needs);
+      await editor.edit((eb) => eb.replace(range, out.join(eol)), { undoStopBefore: true, undoStopAfter: !plan });
+      await insertPlan(editor, planFor(editor.document, needs));
+      applying = false;
+      if (needs.includes.has('uart')) await ensureUartInit(editor);
+      maybeOfferUart(doc, needs);
+      return;
+    }
+    const r = T.translateDocument(doc.getText(), { ...opts, uartInit: cfg().get('autoUartInit', true) });
+    if (r.text === doc.getText()) {
+      vscode.window.setStatusBarMessage('AVR: v súbore nie je nič na preklad', 3000);
+      return;
+    }
+    const all = new vscode.Range(0, 0, doc.lineCount - 1, doc.lineAt(doc.lineCount - 1).text.length);
+    await editor.edit((eb) => eb.replace(all, r.text), { undoStopBefore: true, undoStopAfter: true });
+    if (r.needs.includes.has('uart') && cfg().get('autoUartInit', true)) ensureMonitorSpeed(editor.document);
+    maybeOfferUart(doc, r.needs);
+  } finally {
+    applying = false;
+  }
+}
+
+// ------------------------------------------------------------------ nápoveda (hover)
+
+const hoverProvider = {
+  provideHover(doc, pos) {
+    if (!cfg().get('hover', true)) return undefined;
+    const range = doc.getWordRangeAtPosition(pos, /[A-Za-z_][A-Za-z0-9_]*/);
+    if (!range) return undefined;
+    const word = doc.getText(range);
+    const line = doc.lineAt(pos.line).text;
+    const md = new vscode.MarkdownString();
+    let has = false;
+
+    if (word === 'setup' || word === 'loop') { md.appendMarkdown(SETUP_LOOP_INFO); has = true; }
+    if (ARDUINO_WORDS.has(word)) {
+      const res = T.translateLine(line, options(doc));
+      if (res && res.lines.length) {
+        if (has) md.appendMarkdown('\n\n---\n\n');
+        md.appendMarkdown('**Preklad na registre:**');
+        md.appendCodeblock(res.lines.map((s) => s.trim()).join('\n'), 'c');
+        has = true;
+      }
+    }
+    const d = R.describe(word);
+    if (d) {
+      if (has) md.appendMarkdown('\n\n---\n\n');
+      md.appendMarkdown(d);
+      has = true;
+      const ex = T.explainLine(line);
+      if (ex) {
+        md.appendMarkdown('\n\n**Tento riadok v Arduine:**');
+        md.appendCodeblock(ex, 'cpp');
+      }
+    }
+    return has ? new vscode.Hover(md, range) : undefined;
+  },
+};
+
+// ------------------------------------------------------------------ rýchle opravy (Ctrl+.)
+
+const codeActionProvider = {
+  provideCodeActions(doc, range) {
+    if (!isTarget(doc)) return [];
+    const actions = [];
+    const lineNo = range.start.line;
+    if (T.translateLine(doc.lineAt(lineNo).text, options(doc))) {
+      const a = new vscode.CodeAction('Preložiť riadok na AVR registre', vscode.CodeActionKind.QuickFix);
+      a.command = { command: 'arduinoAvr.translateLine', title: 'Preložiť riadok', arguments: [lineNo] };
+      a.isPreferred = true;
+      actions.push(a);
+    }
+    if (/\bvoid\s+(setup|loop)\s*\(|\b(pinMode|digitalWrite|digitalRead|Serial\s*\.)/.test(doc.getText())) {
+      const b = new vscode.CodeAction('Preložiť celý súbor Arduino → AVR', vscode.CodeActionKind.RefactorRewrite);
+      b.command = { command: 'arduinoAvr.translateFile', title: 'Preložiť súbor' };
+      actions.push(b);
+    }
+    return actions;
+  },
+};
+
+// ------------------------------------------------------------------ oprava celého súboru cez Copilot (Alt+Enter)
+
+
+async function chooseModel() {
+  if (!vscode.lm || !vscode.lm.selectChatModels) return null;
+  const all = await vscode.lm.selectChatModels({ vendor: 'copilot' });
+  return O.pickModel(all, cfg().get('ai.model', ''));
+}
+
+async function fixWithAI() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !isTarget(editor.document)) return;
+  if (fixRunning) { fixRunning.cancel(); return; }      // druhé stlačenie počas behu = zrušiť
+  const doc = editor.document;
+  const before = doc.getText();
+  if (!before.trim()) return;
+  const version = doc.version;
+  const cts = new vscode.CancellationTokenSource();
+  fixRunning = cts;
+  setBusy(true);
+  try {
+    const model = await chooseModel();
+    if (!model) {
+      vscode.window.showWarningMessage('AVR oprava: nenašiel som jazykový model Copilot. Prihlás sa do GitHub Copilot vo VS Code (ikona Copilot / Accounts).');
+      return;
+    }
+    let hasUartLib = /uart_arduino\.h/.test(before);
+    const root = doc.uri.scheme === 'file' ? findProjectRoot(doc.uri.fsPath) : null;
+    if (root && fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) hasUartLib = true;
+    const prompt = O.buildPrompt(before.replace(/\r\n/g, '\n'), path.basename(doc.fileName || 'main.c'), { hasUartLib });
+    const res = await model.sendRequest([vscode.LanguageModelChatMessage.User(prompt)],
+      { justification: 'Oprava chýb v AVR C kóde (Arduino → AVR prekladač, Alt+Enter).' }, cts.token);
+    let reply = '';
+    for await (const part of res.text) reply += part;
+    if (cts.token.isCancellationRequested) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
+
+    let fixed = O.extractCode(reply);
+    if (fixed === null) { vscode.window.setStatusBarMessage('AVR: model nevrátil kód', 3000); return; }
+    const eol = eolOf(doc);
+    fixed = fixed.replace(/\r\n/g, '\n');
+    if (/\r?\n$/.test(before)) fixed += '\n';
+    if (eol === '\r\n') fixed = fixed.replace(/\n/g, '\r\n');
+    const bad = O.sanityCheck(before, fixed);
+    if (bad) { vscode.window.setStatusBarMessage(`AVR: oprava zahodená (${bad})`, 4000); return; }
+    if (doc.version !== version) { vscode.window.setStatusBarMessage('AVR: kód sa medzitým zmenil – stlač Alt+Enter znova', 4000); return; }
+
+    const edits = O.lineEdits(before, fixed);
+    if (!edits.length) { vscode.window.setStatusBarMessage('AVR: bez zmien', 2000); return; }
+    applying = true;
+    try {
+      await editor.edit((eb) => {
+        for (const e of edits) eb.replace(new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
+      }, { undoStopBefore: true, undoStopAfter: true });
+    } finally { applying = false; }
+    vscode.window.setStatusBarMessage(`AVR: opravené (${edits.length}×) – Ctrl+Z vráti`, 3000);
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (vscode.LanguageModelError && err instanceof vscode.LanguageModelError && /NoPermissions/i.test(err.code || '')) {
+      vscode.window.showWarningMessage('AVR oprava potrebuje povolenie používať Copilot – pri ďalšom Alt+Enter zvoľ Allow.');
+    } else if (!cts.token.isCancellationRequested) {
+      vscode.window.setStatusBarMessage('AVR: oprava zlyhala – ' + msg.slice(0, 80), 5000);
+      console.error('[arduino-avr] oprava', err);
+    }
+  } finally {
+    fixRunning = null;
+    cts.dispose();
+    setBusy(false);
+  }
+}
+
+// ------------------------------------------------------------------ aktualizácie z GitHubu
+
+async function checkUpdates(manual) {
+  const cur = extContext && extContext.extension ? extContext.extension.packageJSON.version : null;
+  if (!cur) return;
+  let rel;
+  try { rel = await U.latestRelease(); } catch (err) {
+    if (manual) vscode.window.showWarningMessage('AVR: kontrola aktualizácií zlyhala – ' + err.message);
+    return;
+  }
+  if (!rel || U.compareVersions(rel.version, cur) <= 0) {
+    if (manual) vscode.window.showInformationMessage(`AVR prekladač ${cur} je najnovší.`);
+    return;
+  }
+  const a = await vscode.window.showInformationMessage(`AVR prekladač: je dostupná verzia ${rel.version} (máš ${cur}).`, 'Aktualizovať');
+  if (a !== 'Aktualizovať') return;
+  try {
+    const dest = path.join(require('os').tmpdir(), `arduino-avr-prekladac-${rel.version}.vsix`);
+    await U.download(rel.url, dest);
+    await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(dest));
+    const r = await vscode.window.showInformationMessage(`AVR prekladač ${rel.version} nainštalovaný.`, 'Reload Window');
+    if (r) vscode.commands.executeCommand('workbench.action.reloadWindow');
+  } catch (err) {
+    vscode.window.showWarningMessage('AVR: aktualizácia zlyhala – ' + err.message);
+  }
+}
+
+function autoCheckUpdates(context) {
+  if (!cfg().get('checkUpdates', true) || !context.globalState) return;
+  const last = context.globalState.get('lastUpdateCheck', 0);
+  if (Date.now() - last < 24 * 3600 * 1000) return;
+  context.globalState.update('lastUpdateCheck', Date.now());
+  setTimeout(() => { checkUpdates(false).catch(() => {}); }, 8000);
+}
+
+// ------------------------------------------------------------------ stavový riadok
+
+const MODE_LABEL = { auto: 'zapnutý', off: 'vypnutý' };
+const MODE_ICON = { auto: '$(sync)', off: '$(circle-slash)' };
+
+let busy = false;
+function setBusy(v) { busy = v; updateStatus(); }
+
+function updateStatus() {
+  const ed = vscode.window.activeTextEditor;
+  if (!cfg().get('statusBar', true) || !ed || !isTarget(ed.document)) { statusItem.hide(); return; }
+  const m = getMode();
+  const key = cfg().get('toggleKey', '§');
+  statusItem.text = busy ? '$(loading~spin) AVR' : `${MODE_ICON[m]} AVR`;
+  statusItem.tooltip = `Arduino → AVR prekladač: ${MODE_LABEL[m]}\nZapneš / vypneš ${key ? 'klávesom ' + key + ' alebo ' : ''}kliknutím sem.`;
+  statusItem.show();
+}
+
+async function toggleMode() {
+  const next = getMode() === 'auto' ? 'off' : 'auto';
+  await cfg().update('mode', next, vscode.ConfigurationTarget.Global);
+  updateStatus();
+  vscode.window.setStatusBarMessage(`AVR prekladač: ${MODE_LABEL[next]}`, 2500);
+}
+
+// ------------------------------------------------------------------ aktivácia
+
+function activate(context) {
+  extContext = context;
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
+  statusItem.command = 'arduinoAvr.toggle';
+
+  const selector = ['c', 'cpp', 'arduino'].map((language) => ({ language }));
+
+  context.subscriptions.push(
+    statusItem,
+    vscode.workspace.onDidChangeTextDocument(onDocumentChange),
+    vscode.window.onDidChangeActiveTextEditor(updateStatus),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration(SECTION)) updateStatus();
+    }),
+    vscode.languages.registerHoverProvider(selector, hoverProvider),
+    vscode.languages.registerCodeActionsProvider(selector, codeActionProvider, {
+      providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite],
+    }),
+    vscode.commands.registerCommand('arduinoAvr.translateLine', async (lineNo) => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed) return;
+      const ok = await translateLineAt(ed, typeof lineNo === 'number' ? lineNo : ed.selection.active.line);
+      if (!ok) vscode.window.setStatusBarMessage('AVR: na riadku nie je nič na preklad', 2500);
+    }),
+    vscode.commands.registerCommand('arduinoAvr.translateFile', translateFile),
+    vscode.commands.registerCommand('arduinoAvr.toggle', toggleMode),
+    vscode.commands.registerCommand('arduinoAvr.fixWithAI', fixWithAI),
+    vscode.commands.registerCommand('arduinoAvr.checkUpdates', () => checkUpdates(true)),
+    vscode.commands.registerCommand('arduinoAvr.createUartLibrary', () => {
+      const ed = vscode.window.activeTextEditor;
+      const base = ed && ed.document.uri.scheme === 'file' ? findProjectRoot(ed.document.uri.fsPath) : null;
+      const ws = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+      const root = base || (ws && ws.uri.fsPath);
+      if (!root) { vscode.window.showWarningMessage('Otvor najprv súbor z PlatformIO projektu.'); return; }
+      const c = createUartFiles(root);
+      vscode.window.showInformationMessage(c.length ? 'Vytvorené: ' + c.join(', ') : 'Knižnica UART už v projekte existuje.');
+    }),
+  );
+  updateStatus();
+  autoCheckUpdates(context);
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

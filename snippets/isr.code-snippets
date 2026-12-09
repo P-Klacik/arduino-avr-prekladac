@@ -1,0 +1,22 @@
+{
+  "isr_pin – prerušenie z pinu": {
+    "prefix": ["isr_pin", "isr"],
+    "body": "isr_pin(${1:2}, ${2|FALLING,RISING,CHANGE,LOW|})$0",
+    "description": "Prerušenie z pinu. D2/D3 = INT0/INT1, ostatné piny = pin-change (PCINT). Po napísaní ; sa preloží na registre a nad main() pribudne ISR(...) { }."
+  },
+  "isr_casovac – periodické prerušenie": {
+    "prefix": ["isr_casovac", "isr"],
+    "body": "isr_casovac(${1:500})$0",
+    "description": "Timer1 v režime CTC: ISR(TIMER1_COMPA_vect) sa zavolá každých N ms (1 až 4194). Po napísaní ; sa preloží."
+  },
+  "isr_adc – ADC na pozadí": {
+    "prefix": ["isr_adc", "isr"],
+    "body": "isr_adc(${1|A0,A1,A2,A3,A4,A5|})$0",
+    "description": "ADC meria stále dookola (free running), posledný výsledok je v premennej adc_hodnota. Po napísaní ; sa preloží."
+  },
+  "isr_uart – prijatie znaku": {
+    "prefix": ["isr_uart", "isr"],
+    "body": "isr_uart()$0",
+    "description": "Prerušenie pri prijatí znaku cez UART: znak je v prijaty_znak, novy_znak = 1. Po napísaní ; sa preloží."
+  }
+}
