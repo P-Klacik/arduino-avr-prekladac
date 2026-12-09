@@ -65,17 +65,43 @@ sa pri **AVR** v stavovom riadku točí ikonka. **Ctrl+Z** vráti celú opravu n
 
 ## Kontroly bez AI (vlnovky, Ctrl+.)
 
-Počas písania (bez internetu a bez Copilota) rozšírenie podčiarkne typické chyby z cvičení. **Ctrl+.** na podčiarknutom
-mieste ponúkne opravu:
+Počas písania (bez internetu a bez Copilota, ~20 ms aj na veľký súbor) rozšírenie podčiarkne typické chyby.
+Červená = takmer isto chyba, žltá = pravdepodobne chyba, modrá = tip. **Ctrl+.** ponúkne opravu (✓).
 
-| Kontrola | Príklad | Rýchla oprava |
+| Oblasť | Čo nájde | Oprava |
 |---|---|---|
-| premenná zdieľaná s prerušením bez `volatile` | `uint16_t ms;` + `ms++` v ISR | pridá `volatile` |
-| presné `==` na počítadle z prerušenia | `if (ms == 977)` | `==` → `>=` |
-| opätovné povolenie INT0/INT1 bez zmazania príznaku | `EIMSK \|= (1 << INT0);` po `EIMSK &= ~…` | vloží `EIFR = (1 << INTF0);` |
-| výpis alebo čakanie v prerušení | `uart_send_string`, `_delay_ms` v ISR | – (presuň do hlavnej slučky) |
-| ISR bez povolenia prerušení | chýba `sei();` | vloží `sei();` pred `while (1)` |
-| 16-bit pretečenie s ADC | `adc_read(0) * 255` | pridá `(long)` |
+| **Prerušenia** | premenná zdieľaná s ISR bez `volatile` | ✓ pridá `volatile` |
+| | `if (ms == 977)` pri počítadle z ISR | ✓ `>=` |
+| | 16/32-bit premenná z ISR čítaná bez `cli()`/`sei()` (tip) | – |
+| | lokálna premenná s menom globálnej, ktorú mení ISR | ✓ použije globálnu |
+| | preklep v názve vektora `ISR(TIMER0_OVF)`, `ISR(TIM0_OVF_vect)` | ✓ správny názov |
+| | ISR bez povolenia (`TIMSK0`, `EIMSK`, …) | ✓ vloží povolenie |
+| | povolené prerušenie bez ISR (procesor sa reštartuje) | ✓ vloží prázdnu ISR |
+| | ISR bez `sei()`; `cli()` bez `sei()`; `sei()` v ISR | ✓ / – / ✓ |
+| | výpis alebo `_delay_ms` v ISR | – |
+| | znovu povolené INT0/INT1 bez `EIFR` (zákmity) | ✓ vloží `EIFR = (1 << INTF0);` |
+| **Bity a porty** | `&= ~(1 << a) \| (1 << b)` (chýba zátvorka) | ✓ `&= ~((1 << a) \| (1 << b))` |
+| | `\|= ~(…)`, `&= (1 << x)` bez `~` | ✓ |
+| | `PORTB = (1 << …)` prepíše ostatné piny | ✓ `\|=` |
+| | bit iného portu `PORTB \|= (1 << PD2)` | ✓ |
+| | Arduino číslo pinu `PORTB \|= (1 << 13)` | ✓ `PB5` |
+| | `PORTB \|= PB5` (chýba `1 <<`), `(1 < PB5)` | ✓ |
+| | `!PIND & (1 << PD2)`, `PIND & (1 << PD2) == 0`, `(… & (1 << PD2)) == 1` | ✓ |
+| | vstup čítaný z `PORTx` namiesto `PINx` | ✓ |
+| | LED bez `DDR`, PWM výstup (OC1A = D9 …) bez `DDR`, tlačidlo bez pull-upu (tip) | ✓ |
+| **Časovače, ADC** | časovač bez preddeličky (nebeží); CTC + `TOIE` (pretečenie nenastane) | – / ✓ |
+| | `OCR0A = 300` (8-bit register) | – |
+| | ADC bez `ADEN` (zamrzne), bez preddeličky (tip), `ADMUX = kanal` bez `REFS0` | ✓ |
+| | `(ADCH << 8) \| ADCL` (poradie nie je zaručené) | ✓ `ADC` |
+| **Čísla** | `adc_read(0) * 255` (16-bit pretečenie) | ✓ `(long)` |
+| | `adc / 1023 * 255` (delenie pred násobením) | ✓ |
+| | `60 * 1000` (> 32767 v int) | ✓ `60UL` |
+| | `uint8_t i; … i == 977` (mimo rozsahu typu, aj v `for`) | ✓ zmení typ |
+| **Syntax a logika** | `if (…);`, `if (x = 5)`, `x == 5;`, `case` bez `break`, `main` bez `while (1)` | ✓ |
+| **Knižnice** | chýbajúci `#include` (`avr/io.h`, `util/delay.h`, `avr/interrupt.h`), `F_CPU` po `util/delay.h` | ✓ |
+| | `_delay_ms(premenna)` (potrebuje konštantu) | ✓ slučka po 1 ms |
+| | `uart_send("M")`, `uart_send_string('x')`, `uart_send(cislo)`, chýbajúci `uart_init` | ✓ / ✓ / – / ✓ |
+| | Arduino funkcie (`digitalWrite`, `delay` …) v AVR C | Ctrl+. → preložiť riadok |
 
 Komentáre a reťazce sa ignorujú. Vypnutie: `arduinoAvr.lint`.
 
@@ -208,7 +234,7 @@ Test v skutočnom VS Code (otvorí sa a zavrie samostatné okno; výsledok v `te
 - `extension.js` – napojenie na editor (písanie, kláves §, uart_init, Alt+Enter, hover, príkazy, stavový riadok)
 - `oprava.js` – oprava cez Copilot: prompt, spracovanie odpovede, minimálne zmeny riadkov
 - `aktualizacia.js` – kontrola a stiahnutie novej verzie z GitHub Releases
-- `kontrola.js` – kontroly bez AI (volatile, ==, EIFR, ISR, sei, pretečenie) s rýchlymi opravami
+- `kontrola.js` – kontroly bez AI (~40 typických chýb: prerušenia, bity a porty, časovače, ADC, čísla, syntax, knižnice) s rýchlymi opravami
 - `casovac.js` – kalkulačka časovača (CTC / PWM) a generovanie nastavenia registrov
 - `preklad.js` – kontrola prekladu cez avr-gcc z PlatformIO
 - `instalacia/` – inštalačné skripty (`nainstaluj.ps1/.cmd/.sh`), `aktualizuj.cmd` a `NAVOD.txt`

@@ -527,7 +527,7 @@ async function fixWithAI() {
     };
     // 2) model opraví zvyšok (dostane aj nálezy kontrol bez AI)
     const hints = cfg().get('lint', true)
-      ? K.lint(base).map((d) => `line ${base.slice(0, d.start).split('\n').length}: ${d.message}`) : [];
+      ? K.lint(base).filter((d) => d.severity !== 'info').map((d) => `line ${base.slice(0, d.start).split('\n').length}: ${d.message}`) : [];
     const prompt = O.buildPrompt(base, path.basename(doc.fileName || 'main.c'), { hasUartLib, hints });
     const messages = [vscode.LanguageModelChatMessage.User(prompt)];
     const cancelled = () => cts.token.isCancellationRequested;
@@ -598,11 +598,12 @@ function lintDoc(doc) {
   const text = doc.getText();
   const version = doc.version;
   lintDiags.set(doc.uri, K.lint(text).map((d) => {
-    const dg = new vscode.Diagnostic(new vscode.Range(doc.positionAt(d.start), doc.positionAt(d.end)), d.message,
-      vscode.DiagnosticSeverity.Warning);
+    const sev = { error: vscode.DiagnosticSeverity.Error, info: vscode.DiagnosticSeverity.Information }[d.severity]
+      ?? vscode.DiagnosticSeverity.Warning;
+    const dg = new vscode.Diagnostic(new vscode.Range(doc.positionAt(d.start), doc.positionAt(d.end)), d.message, sev);
     dg.source = 'AVR';
     dg.code = d.code;
-    if (d.fix) lintFixes.set(dg, { fix: d.fix, version });
+    if (d.fixes && d.fixes.length) lintFixes.set(dg, { fixes: d.fixes, version });
     return dg;
   }));
 }
@@ -618,14 +619,16 @@ function lintActions(doc, context) {
   for (const d of (context && context.diagnostics) || []) {
     const f = lintFixes.get(d);
     if (!f || f.version !== doc.version) continue;
-    const a = new vscode.CodeAction(f.fix.title, vscode.CodeActionKind.QuickFix);
-    a.edit = new vscode.WorkspaceEdit();
-    for (const e of f.fix.edits) {
-      a.edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text.replace(/\n/g, eolOf(doc)));
-    }
-    a.diagnostics = [d];
-    a.isPreferred = true;
-    out.push(a);
+    f.fixes.forEach((fx, i) => {
+      const a = new vscode.CodeAction(fx.title, vscode.CodeActionKind.QuickFix);
+      a.edit = new vscode.WorkspaceEdit();
+      for (const e of fx.edits) {
+        a.edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text.replace(/\n/g, eolOf(doc)));
+      }
+      a.diagnostics = [d];
+      a.isPreferred = i === 0;
+      out.push(a);
+    });
   }
   return out;
 }

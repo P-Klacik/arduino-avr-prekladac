@@ -89,7 +89,7 @@ const vscode = {
     createDiagnosticCollection: () => ({ set: (u, l) => diags.set(u.fsPath, l), delete: (u) => diags.delete(u.fsPath), dispose() {} }),
   },
   Diagnostic: class { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } },
-  DiagnosticSeverity: { Error: 0, Warning: 1 },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
   WorkspaceEdit: class { constructor() { this.ops = []; } replace(u, r, t) { this.ops.push({ r, t }); } },
   commands: { registerCommand: (n, f) => { cmds[n] = f; return disp; }, executeCommand: async () => {} },
   StatusBarAlignment: { Right: 2 }, ThemeColor: class {}, ConfigurationTarget: { Global: 1 },
@@ -384,12 +384,12 @@ async function applyWsEdit(ed, we) {
 }
 
 test('kontroly bez AI: vlnovky a rýchla oprava cez Ctrl+.', async () => {
-  const ed = open('#include <avr/io.h>\n#include <avr/interrupt.h>\nuint16_t ms;\nISR(TIMER0_OVF_vect) { ms++; }\nint main(void) {\n    sei();\n    while (1) { if (ms == 977) { } }\n}\n', 0, 0);
+  const ed = open('#include <avr/io.h>\n#include <avr/interrupt.h>\nuint8_t ms;\nISR(TIMER0_OVF_vect) { ms++; }\nint main(void) {\n    TCCR0B = (1 << CS01) | (1 << CS00);\n    TIMSK0 |= (1 << TOIE0);\n    sei();\n    while (1) { if (ms == 97) { } }\n}\n', 0, 0);
   L.open.forEach((f) => f(ed.document));
   const list = diags.get(ed.document.uri.fsPath);
   assert.deepEqual(list.map((d) => d.code), ['avr-volatile', 'avr-rovna-sa']);
   assert.equal(list[0].source, 'AVR');
-  assert.deepEqual([list[1].range.start.line, list[1].range.start.character], [6, 23]);
+  assert.deepEqual([list[1].range.start.line, list[1].range.start.character], [8, 23]);
   for (const d of list) {
     const acts = codeActions.provideCodeActions(ed.document, d.range, { diagnostics: [d] });
     const fix = acts.find((a) => a.edit);
@@ -400,7 +400,7 @@ test('kontroly bez AI: vlnovky a rýchla oprava cez Ctrl+.', async () => {
   }
   const d2 = diags.get(ed.document.uri.fsPath)[0];
   await applyWsEdit(ed, codeActions.provideCodeActions(ed.document, d2.range, { diagnostics: [d2] }).find((a) => a.edit).edit);
-  assert.match(ed.document.text, /volatile uint16_t ms;[\s\S]*if \(ms >= 977\)/);
+  assert.match(ed.document.text, /volatile uint8_t ms;[\s\S]*if \(ms >= 97\)/);
   config.lint = false;
   L.open.forEach((f) => f(ed.document));
   assert.equal(diags.has(ed.document.uri.fsPath), false, 'vypnuté kontroly');

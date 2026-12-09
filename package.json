@@ -2,7 +2,7 @@
   "name": "arduino-avr-prekladac",
   "displayName": "Arduino → AVR prekladač",
   "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -181,7 +181,7 @@
         "arduinoAvr.lint": {
           "type": "boolean",
           "default": true,
-          "description": "Kontroly bez AI: chýbajúce volatile, == na počítadle z prerušenia, výpis/čakanie v ISR, chýbajúce sei(), zabudnuté EIFR, 16-bit pretečenie s ADC. Vlnovky, Ctrl+. ponúkne opravu."
+          "description": "Kontroly bez AI (~40 typických chýb): volatile, == pri počítadle, ISR bez povolenia / povolenie bez ISR, preklepy vo vektoroch, zátvorky pri &= ~, zlý port, Arduino čísla pinov, chýbajúce DDR / pull-up, časovač bez preddeličky, ADC bez ADEN, pretečenia, if (…);, = v podmienke, switch bez break, chýbajúce #include, uart_send(\"…\") … Vlnovky, Ctrl+. ponúkne opravu."
         },
         "arduinoAvr.ai.compileCheck": {
           "type": "boolean",
