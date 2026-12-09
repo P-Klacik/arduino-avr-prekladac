@@ -56,8 +56,38 @@ sa pri **AVR** v stavovom riadku točí ikonka. **Ctrl+Z** vráti celú opravu n
 - Poistky: odpoveď, ktorá je výrazne kratšia ako pôvodný kód alebo používa Arduino framework, sa zahodí.
   Zmeny, ktoré zúžia 32-bit výpočet (`(long)`, `uint32_t`, `UL`) alebo odstránia `volatile`, sa vynechajú;
   prázdne riadky ostanú. Ak počas opravy píšeš, oprava sa neaplikuje (stlač Alt+Enter znova).
+- **Kontrola prekladom:** opravený kód sa skúsi preložiť (`avr-gcc -fsyntax-only` z PlatformIO, ~50 ms). Ak oprava
+  pridá chyby, model ich dostane a opraví v druhom kole; ak ani potom nejde, oprava sa **nepoužije**. Chyby, ktoré
+  boli už v pôvodnom kóde, opravu neblokujú. V stavovom riadku je potom „preložené ✓“. Vypnutie: `arduinoAvr.ai.compileCheck`.
+- Model dostane aj nálezy kontrol bez AI (nižšie), takže sa na ne zameria.
 - Model sa môže mýliť – zmeny si prezri (napr. Ctrl+Z / Ctrl+Shift+Z na porovnanie). Skratku zmeníš v *Keyboard Shortcuts*
   (príkaz *Arduino→AVR: Opraviť chyby v celom súbore*).
+
+## Kontroly bez AI (vlnovky, Ctrl+.)
+
+Počas písania (bez internetu a bez Copilota) rozšírenie podčiarkne typické chyby z cvičení. **Ctrl+.** na podčiarknutom
+mieste ponúkne opravu:
+
+| Kontrola | Príklad | Rýchla oprava |
+|---|---|---|
+| premenná zdieľaná s prerušením bez `volatile` | `uint16_t ms;` + `ms++` v ISR | pridá `volatile` |
+| presné `==` na počítadle z prerušenia | `if (ms == 977)` | `==` → `>=` |
+| opätovné povolenie INT0/INT1 bez zmazania príznaku | `EIMSK \|= (1 << INT0);` po `EIMSK &= ~…` | vloží `EIFR = (1 << INTF0);` |
+| výpis alebo čakanie v prerušení | `uart_send_string`, `_delay_ms` v ISR | – (presuň do hlavnej slučky) |
+| ISR bez povolenia prerušení | chýba `sei();` | vloží `sei();` pred `while (1)` |
+| 16-bit pretečenie s ADC | `adc_read(0) * 255` | pridá `(long)` |
+
+Komentáre a reťazce sa ignorujú. Vypnutie: `arduinoAvr.lint`.
+
+## Kalkulačka časovača
+
+**Ctrl+Shift+P → Arduino→AVR: Kalkulačka časovača.** Vyber *Prerušenie každých …* (CTC) alebo *PWM s frekvenciou …*,
+zadaj napr. `1 ms`, `250 us`, `0,5 s`, `1 kHz`, `50 Hz`. Rozšírenie ponúkne Timer0/1/2 s preddeličkou, hodnotou
+`OCRnA` / `ICR1` a skutočným časom aj odchýlkou (časovače, ktoré kód už používa, sú na konci s upozornením).
+Na miesto kurzora vloží nastavenie registrov s komentármi; pri CTC aj prázdne `ISR(TIMERn_COMPA_vect)` pred `main`,
+`#include <avr/interrupt.h>` a `sei();`, ak chýbajú. F_CPU sa berie z `platformio.ini` (inak 16 MHz).
+
+Príklad – 1 ms: `TCCR0A = (1 << WGM01); TCCR0B = (1 << CS01) | (1 << CS00); OCR0A = 249; TIMSK0 |= (1 << OCIE0A);`
 
 ## Čo vie preložiť
 
@@ -119,6 +149,8 @@ na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej n
 | `arduinoAvr.hover` | `true` | vysvetlenia pri podržaní myši |
 | `arduinoAvr.statusBar` | `true` | položka „AVR“ v stavovom riadku |
 | `arduinoAvr.ai.model` | (Auto) | model Copilotu pre Alt+Enter (príkaz *Vybrať model*) |
+| `arduinoAvr.ai.compileCheck` | `true` | po Alt+Enter skontrolovať preklad (avr-gcc), nepreložiteľnú opravu nepoužiť |
+| `arduinoAvr.lint` | `true` | kontroly bez AI (vlnovky + Ctrl+.) |
 | `arduinoAvr.checkUpdates` | `true` | raz za deň skontrolovať novú verziu na GitHube |
 
 ## Inštalácia a aktualizácie (GitHub)
@@ -158,6 +190,8 @@ $env:ELECTRON_RUN_AS_NODE=1
 & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\translator.test.js
 & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\extension.mock.test.js
 & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\oprava.test.js
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\kontrola.test.js
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" test\casovac.test.js
 ```
 `test/compile_check.js <priečinok>` preloží ukážkové sketche do `.c` súborov, ktoré sa dajú skompilovať `avr-gcc`.
 
@@ -174,5 +208,8 @@ Test v skutočnom VS Code (otvorí sa a zavrie samostatné okno; výsledok v `te
 - `extension.js` – napojenie na editor (písanie, kláves §, uart_init, Alt+Enter, hover, príkazy, stavový riadok)
 - `oprava.js` – oprava cez Copilot: prompt, spracovanie odpovede, minimálne zmeny riadkov
 - `aktualizacia.js` – kontrola a stiahnutie novej verzie z GitHub Releases
+- `kontrola.js` – kontroly bez AI (volatile, ==, EIFR, ISR, sei, pretečenie) s rýchlymi opravami
+- `casovac.js` – kalkulačka časovača (CTC / PWM) a generovanie nastavenia registrov
+- `preklad.js` – kontrola prekladu cez avr-gcc z PlatformIO
 - `instalacia/` – inštalačné skripty (`nainstaluj.ps1/.cmd/.sh`), `aktualizuj.cmd` a `NAVOD.txt`
 - `templates/` – knižnica UART, ktorú rozšírenie vie vložiť do projektu

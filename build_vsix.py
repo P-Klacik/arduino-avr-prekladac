@@ -4,7 +4,7 @@ import os
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-FILES = ["package.json", "extension.js", "translator.js", "registers.js", "oprava.js", "aktualizacia.js", "README.md",
+FILES = ["package.json", "extension.js", "translator.js", "registers.js", "oprava.js", "aktualizacia.js", "kontrola.js", "casovac.js", "preklad.js", "README.md",
          "templates/uart.c", "templates/uart_arduino.h", "snippets/isr.code-snippets"]
 
 pkg = json.load(open(os.path.join(ROOT, "package.json"), encoding="utf-8"))

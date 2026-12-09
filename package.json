@@ -2,7 +2,7 @@
   "name": "arduino-avr-prekladac",
   "displayName": "Arduino → AVR prekladač",
   "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -60,6 +60,11 @@
       {
         "command": "arduinoAvr.selectModel",
         "title": "Vybrať model Copilotu pre opravu (Alt+Enter)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.timerWizard",
+        "title": "Kalkulačka časovača – vložiť nastavenie (CTC / PWM)",
         "category": "Arduino→AVR"
       },
       {
@@ -172,6 +177,16 @@
           "type": "boolean",
           "default": true,
           "description": "Pri spustení (najviac raz za deň) skontrolovať novú verziu na GitHube (P-Klacik/arduino-avr-prekladac) a ponúknuť aktualizáciu."
+        },
+        "arduinoAvr.lint": {
+          "type": "boolean",
+          "default": true,
+          "description": "Kontroly bez AI: chýbajúce volatile, == na počítadle z prerušenia, výpis/čakanie v ISR, chýbajúce sei(), zabudnuté EIFR, 16-bit pretečenie s ADC. Vlnovky, Ctrl+. ponúkne opravu."
+        },
+        "arduinoAvr.ai.compileCheck": {
+          "type": "boolean",
+          "default": true,
+          "description": "Po oprave (Alt+Enter) skontrolovať preklad cez avr-gcc z PlatformIO. Pri nových chybách sa model opýta znova; ak ani potom nejde, oprava sa nepoužije."
         }
       }
     },

@@ -14,10 +14,13 @@ const UART_API = [
 /** Text požiadavky pre model. */
 function buildPrompt(code, fileName, extra = {}) {
   const lib = extra.hasUartLib ? `\nThe project has the UART library "uart_arduino.h" (src/uart.c):\n${UART_API}\n` : '';
+  const hints = extra.hints && extra.hints.length
+    ? `\nAutomatic checks already found these likely problems (verify each, fix the real ones):\n${extra.hints.map((h) => `- ${h}`).join('\n')}\n`
+    : '';
   return `You fix a student's C program for the ATmega328P (Arduino Uno board, F_CPU 16 MHz, PlatformIO, avr-gcc + avr-libc, NO Arduino framework).
 First work out what the program is meant to do from its code, comments, names and strings (they may be in Slovak).
 Then return the corrected complete file "${fileName}".
-${lib}
+${lib}${hints}
 Fix everything that breaks the evident intent, for example:
 - compile errors and warnings: missing #include, implicit int, misspelled registers, bits or ISR vector names;
 - wrong bit operations: missing ~, missing parentheses as in REG &= ~(1 << a) | (1 << b), "=" that overwrites other bits, "&" vs "==" precedence;
@@ -41,6 +44,23 @@ Rules:
 \`\`\`c
 ${code}
 \`\`\``;
+}
+
+/** Druhé kolo: kód sa nedá preložiť – pošli chyby (čísla riadkov patria ku kódu v predchádzajúcej odpovedi). */
+function buildRetryPrompt(errors) {
+  const list = errors.slice(0, 15).map((e) => (e.line ? `line ${e.line}: ${e.msg}` : e.msg)).join('\n');
+  return `Your corrected file does not compile with avr-gcc (-mmcu=atmega328p):
+${list}
+
+Fix these errors in your corrected file. Keep all your other changes and the same rules.
+Reply with ONLY the complete file in a single \`\`\`c code block.`;
+}
+
+/** Použije zmeny (offsety v pôvodnom texte) a vráti nový text. */
+function applyEdits(text, edits) {
+  let out = text;
+  for (const e of [...edits].sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  return out;
 }
 
 /** Z odpovede modelu vytiahne kód (posledný blok ```...```). Bez bloku vráti null. */
@@ -182,4 +202,4 @@ function filterEdits(oldText, edits) {
   return { edits: kept, skipped };
 }
 
-module.exports = { buildPrompt, extractCode, lineEdits, sanityCheck, pickModel, usableModels, filterEdits, label, splitKeep };
+module.exports = { buildPrompt, buildRetryPrompt, applyEdits, extractCode, lineEdits, sanityCheck, pickModel, usableModels, filterEdits, label, splitKeep };

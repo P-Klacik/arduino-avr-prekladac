@@ -76,6 +76,18 @@ exports.run = async function () {
     out.models = out.lmApi ? (await vscode.lm.selectChatModels({ vendor: 'copilot' })).map((m) => m.family) : null;
     out.commands = (await vscode.commands.getCommands(true)).filter((c) => c.startsWith('arduinoAvr.'));
 
+    // 3d) kontroly bez AI: vlnovky a rýchla oprava
+    doc = await vscode.workspace.openTextDocument({ language: 'c', content: '#include <avr/interrupt.h>\nuint16_t ms;\nISR(TIMER0_OVF_vect) { ms++; }\nint main(void) {\n    sei();\n    while (1) { if (ms == 977) { } }\n}\n' });
+    await vscode.window.showTextDocument(doc);
+    await sleep(800);
+    const dg = vscode.languages.getDiagnostics(doc.uri).filter((d) => d.source === 'AVR');
+    out.lint = dg.map((d) => `${d.range.start.line}:${d.code}`);
+    const acts = await vscode.commands.executeCommand('vscode.executeCodeActionProvider', doc.uri, dg[0].range, vscode.CodeActionKind.QuickFix.value);
+    out.lintFix = acts.map((x) => x.title);
+    const fixAct = acts.find((x) => x.edit);
+    if (fixAct) { await vscode.workspace.applyEdit(fixAct.edit); out.lintFixed = doc.getText().split('\n')[1]; }
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor'); await sleep(200);
+
     // 4) hover
     doc = await vscode.workspace.openTextDocument({ language: 'c', content: 'PORTB &= ~(1 << PB5);\n' });
     await vscode.window.showTextDocument(doc);

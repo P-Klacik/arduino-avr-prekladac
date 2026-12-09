@@ -19,6 +19,9 @@ const T = require('./translator');
 const R = require('./registers');
 const O = require('./oprava');
 const U = require('./aktualizacia');
+const K = require('./kontrola');
+const C = require('./casovac');
+const P = require('./preklad');
 
 const SECTION = 'arduinoAvr';
 const ARDUINO_WORDS = new Set([
@@ -400,9 +403,9 @@ const hoverProvider = {
 // ------------------------------------------------------------------ rýchle opravy (Ctrl+.)
 
 const codeActionProvider = {
-  provideCodeActions(doc, range) {
+  provideCodeActions(doc, range, context) {
     if (!isTarget(doc)) return [];
-    const actions = [];
+    const actions = lintActions(doc, context);
     const lineNo = range.start.line;
     if (T.translateLine(doc.lineAt(lineNo).text, options(doc))) {
       const a = new vscode.CodeAction('Preložiť riadok na AVR registre', vscode.CodeActionKind.QuickFix);
@@ -460,6 +463,40 @@ async function selectModel() {
   vscode.window.setStatusBarMessage(`AVR: oprava bude používať ${pick.label}`, 3000);
 }
 
+/** Odpoveď modelu → zmeny riadkov s poistkami. Vráti { bad } alebo { edits, skipped, result }. */
+function prepareFix(reply, ctx) {
+  let fixed = O.extractCode(reply);
+  if (fixed === null) fixed = ctx.base.replace(/\n$/, '');      // bez kódu v odpovedi ostanú aspoň isté opravy
+  if (ctx.ui) {                                                  // model istú opravu nesmie zahodiť
+    const again = T.planUartInit(fixed);
+    if (again) { const ls = fixed.split('\n'); ls.splice(again.line, 0, again.text); fixed = ls.join('\n'); }
+  }
+  fixed = fixed.replace(/\r\n/g, '\n');
+  if (/\r?\n$/.test(ctx.before)) fixed += '\n';
+  if (ctx.eol === '\r\n') fixed = fixed.replace(/\n/g, '\r\n');
+  const bad = O.sanityCheck(ctx.before, fixed);
+  if (bad) return { bad };
+  const { edits, skipped } = O.filterEdits(ctx.before, O.lineEdits(ctx.before, fixed));
+  return { edits, skipped, result: O.applyEdits(ctx.before, edits) };
+}
+
+/** Chyby prekladu, ktoré oprava pridala (oproti pôvodnému kódu). null = kontrola sa nerobí / avr-gcc chýba. */
+async function newCompileErrors(text, ctx) {
+  if (!cfg().get('ai.compileCheck', true) || !ctx.compile) return null;
+  const after = await P.syntaxCheck(text.replace(/\r\n/g, '\n'), ctx.compile);
+  if (!after.tool) return null;
+  if (!after.errors.length) return [];
+  if (!ctx.beforeCheck) ctx.beforeCheck = await P.syntaxCheck(ctx.before.replace(/\r\n/g, '\n'), ctx.compile);
+  return P.newErrors(ctx.beforeCheck.errors, after.errors);
+}
+
+async function askModel(model, messages, token) {
+  const res = await model.sendRequest(messages, { justification: 'Oprava chýb v AVR C kóde (Arduino → AVR prekladač, Alt+Enter).' }, token);
+  let reply = '';
+  for await (const part of res.text) reply += part;
+  return reply;
+}
+
 async function fixWithAI() {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isTarget(editor.document)) return;
@@ -484,39 +521,56 @@ async function fixWithAI() {
     let base = before.replace(/\r\n/g, '\n');
     const ui = cfg().get('autoUartInit', true) ? T.planUartInit(base) : null;
     if (ui) { const ls = base.split('\n'); ls.splice(ui.line, 0, ui.text); base = ls.join('\n'); }
-    // 2) model opraví zvyšok
-    const prompt = O.buildPrompt(base, path.basename(doc.fileName || 'main.c'), { hasUartLib });
-    const res = await model.sendRequest([vscode.LanguageModelChatMessage.User(prompt)],
-      { justification: 'Oprava chýb v AVR C kóde (Arduino → AVR prekladač, Alt+Enter).' }, cts.token);
-    let reply = '';
-    for await (const part of res.text) reply += part;
-    if (cts.token.isCancellationRequested) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
+    const ctx = {
+      before, base, ui: !!ui, eol: eolOf(doc),
+      compile: doc.uri.scheme === 'file' ? { root, dir: path.dirname(doc.uri.fsPath), cpp: doc.languageId === 'cpp' } : null,
+    };
+    // 2) model opraví zvyšok (dostane aj nálezy kontrol bez AI)
+    const hints = cfg().get('lint', true)
+      ? K.lint(base).map((d) => `line ${base.slice(0, d.start).split('\n').length}: ${d.message}`) : [];
+    const prompt = O.buildPrompt(base, path.basename(doc.fileName || 'main.c'), { hasUartLib, hints });
+    const messages = [vscode.LanguageModelChatMessage.User(prompt)];
+    const cancelled = () => cts.token.isCancellationRequested;
+    let reply = await askModel(model, messages, cts.token);
+    if (cancelled()) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
 
-    let fixed = O.extractCode(reply);
-    if (fixed === null) fixed = base.replace(/\n$/, '');      // bez kódu v odpovedi ostanú aspoň isté opravy
-    if (ui && cfg().get('autoUartInit', true)) {                // model istú opravu nesmie zahodiť
-      const again = T.planUartInit(fixed);
-      if (again) { const ls = fixed.split('\n'); ls.splice(again.line, 0, again.text); fixed = ls.join('\n'); }
+    let fix = prepareFix(reply, ctx);
+    if (fix.bad) { vscode.window.setStatusBarMessage(`AVR: oprava zahodená (${fix.bad})`, 4000); return; }
+    const who = O.label(model);
+    if (!fix.edits.length) { vscode.window.setStatusBarMessage(`AVR: bez zmien (${who})`, 3000); return; }
+
+    // 3) kontrola prekladom; pri nových chybách druhé kolo, potom radšej nič
+    let errs = await newCompileErrors(fix.result, ctx);
+    if (errs && errs.length && !cancelled()) {
+      const shown = fix.result.replace(/\r\n/g, '\n').replace(/\n$/, '');
+      messages.push(vscode.LanguageModelChatMessage.Assistant('```c\n' + shown + '\n```'),
+        vscode.LanguageModelChatMessage.User(O.buildRetryPrompt(errs)));
+      reply = await askModel(model, messages, cts.token);
+      if (cancelled()) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
+      fix = prepareFix(reply, ctx);
+      if (fix.bad) { vscode.window.setStatusBarMessage(`AVR: oprava zahodená (${fix.bad})`, 4000); return; }
+      errs = fix.edits.length ? await newCompileErrors(fix.result, ctx) : [];
     }
-    const eol = eolOf(doc);
-    fixed = fixed.replace(/\r\n/g, '\n');
-    if (/\r?\n$/.test(before)) fixed += '\n';
-    if (eol === '\r\n') fixed = fixed.replace(/\n/g, '\r\n');
-    const bad = O.sanityCheck(before, fixed);
-    if (bad) { vscode.window.setStatusBarMessage(`AVR: oprava zahodená (${bad})`, 4000); return; }
+    if (cancelled()) { vscode.window.setStatusBarMessage('AVR: oprava zrušená', 2000); return; }
+    if (errs && errs.length) {
+      const e = errs[0];
+      vscode.window.setStatusBarMessage(`AVR: oprava sa nedala preložiť – nepoužitá (${e.line ? `riadok ${e.line}: ` : ''}${e.msg.slice(0, 60)})`, 6000);
+      return;
+    }
+    if (!fix.edits.length) { vscode.window.setStatusBarMessage(`AVR: bez zmien (${who})`, 3000); return; }
     if (doc.version !== version) { vscode.window.setStatusBarMessage('AVR: kód sa medzitým zmenil – stlač Alt+Enter znova', 4000); return; }
 
-    const { edits, skipped } = O.filterEdits(before, O.lineEdits(before, fixed));
-    const who = O.label(model);
-    if (!edits.length) { vscode.window.setStatusBarMessage(`AVR: bez zmien (${who})`, 3000); return; }
     applying = true;
     try {
       await editor.edit((eb) => {
-        for (const e of edits) eb.replace(new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
+        for (const e of fix.edits) eb.replace(new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text);
       }, { undoStopBefore: true, undoStopAfter: true });
     } finally { applying = false; }
-    if (/\buart_/.test(fixed)) ensureMonitorSpeed(doc);
-    vscode.window.setStatusBarMessage(`AVR: opravené ${edits.length}× (${who})${skipped ? `, ${skipped} riskantných zmien vynechaných` : ''} – Ctrl+Z vráti`, 4000);
+    if (/\buart_/.test(fix.result)) ensureMonitorSpeed(doc);
+    const notes = [who];
+    if (errs) notes.push('preložené ✓');
+    if (fix.skipped) notes.push(`${fix.skipped} riskantných zmien vynechaných`);
+    vscode.window.setStatusBarMessage(`AVR: opravené ${fix.edits.length}× (${notes.join(', ')}) – Ctrl+Z vráti`, 4000);
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     if (vscode.LanguageModelError && err instanceof vscode.LanguageModelError && /NoPermissions/i.test(err.code || '')) {
@@ -530,6 +584,99 @@ async function fixWithAI() {
     cts.dispose();
     setBusy(false);
   }
+}
+
+// ------------------------------------------------------------------ kontroly bez AI (vlnovky + Ctrl+.)
+
+let lintDiags = null;
+const lintFixes = new WeakMap();
+const lintTimers = new Map();
+
+function lintDoc(doc) {
+  if (!lintDiags || !doc) return;
+  if (!isTarget(doc) || !cfg().get('lint', true)) { lintDiags.delete(doc.uri); return; }
+  const text = doc.getText();
+  const version = doc.version;
+  lintDiags.set(doc.uri, K.lint(text).map((d) => {
+    const dg = new vscode.Diagnostic(new vscode.Range(doc.positionAt(d.start), doc.positionAt(d.end)), d.message,
+      vscode.DiagnosticSeverity.Warning);
+    dg.source = 'AVR';
+    dg.code = d.code;
+    if (d.fix) lintFixes.set(dg, { fix: d.fix, version });
+    return dg;
+  }));
+}
+
+function scheduleLint(doc) {
+  const key = doc.uri.toString();
+  clearTimeout(lintTimers.get(key));
+  lintTimers.set(key, setTimeout(() => { lintTimers.delete(key); lintDoc(doc); }, 400));
+}
+
+function lintActions(doc, context) {
+  const out = [];
+  for (const d of (context && context.diagnostics) || []) {
+    const f = lintFixes.get(d);
+    if (!f || f.version !== doc.version) continue;
+    const a = new vscode.CodeAction(f.fix.title, vscode.CodeActionKind.QuickFix);
+    a.edit = new vscode.WorkspaceEdit();
+    for (const e of f.fix.edits) {
+      a.edit.replace(doc.uri, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.text.replace(/\n/g, eolOf(doc)));
+    }
+    a.diagnostics = [d];
+    a.isPreferred = true;
+    out.push(a);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ kalkulačka časovača
+
+async function timerWizard() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !isTarget(editor.document)) { vscode.window.showWarningMessage('Otvor najprv .c súbor a daj kurzor tam, kam sa má nastavenie vložiť.'); return; }
+  const doc = editor.document;
+  const kind = await vscode.window.showQuickPick([
+    { label: '$(watch) Prerušenie každých …', description: 'CTC – napr. 1 ms, 10 ms, 0,5 s', mode: 'ctc' },
+    { label: '$(pulse) PWM s frekvenciou …', description: 'napr. 1 kHz, 50 Hz (servo)', mode: 'pwm' },
+  ], { placeHolder: 'Kalkulačka časovača – čo potrebuješ?' });
+  if (!kind) return;
+  const root = doc.uri.scheme === 'file' ? findProjectRoot(doc.uri.fsPath) : null;
+  const fcpu = P.projectInfo(root).fcpu;
+  const bare = kind.mode === 'ctc' ? 'ms' : 'Hz';
+  const input = await vscode.window.showInputBox({
+    prompt: kind.mode === 'ctc' ? 'Ako často má prísť prerušenie? (napr. 1 ms, 250 us, 0,5 s, 100 Hz)' : 'Frekvencia PWM (napr. 1 kHz, 50 Hz, 20 ms)',
+    value: kind.mode === 'ctc' ? '1 ms' : '1 kHz',
+    validateInput: (v) => (C.parse(v, bare) ? null : 'Zadaj číslo s jednotkou: s, ms, us, Hz, kHz'),
+  });
+  if (!input) return;
+  const v = C.parse(input, bare);
+  const options = kind.mode === 'ctc' ? C.ctcOptions(v.period, fcpu) : C.pwmOptions(v.freq, fcpu);
+  if (!options.length) {
+    vscode.window.showWarningMessage(kind.mode === 'ctc' && v.period > C.ctcMax(fcpu)
+      ? `Najdlhší čas jedného prerušenia je ${C.fmtTime(C.ctcMax(fcpu))} (Timer1). Nastav kratší, napr. 1 ms alebo 10 ms, a v prerušení počítaj.`
+      : 'Taký krátky čas časovač nezvládne – skús dlhší.');
+    return;
+  }
+  const used = C.usedTimers(doc.getText());
+  const items = options.map((o) => ({
+    ...C.describe(o),
+    detail: used.includes(o.timer) ? `⚠ Timer${o.timer} už v kóde používaš – toto nastavenie ho prepíše` : undefined,
+    o,
+  })).sort((a, b) => used.includes(a.o.timer) - used.includes(b.o.timer));
+  const what = kind.mode === 'ctc' ? `každých ${C.fmtTime(v.period)}` : C.fmtFreq(v.freq);
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: `${what} pri F_CPU ${fcpu / 1e6} MHz – vyber časovač` });
+  if (!pick) return;
+  const unit = editor.options.insertSpaces === false ? '\t' : ' '.repeat(Number(editor.options.tabSize) || 4);
+  const plan = C.planInsert(doc.getText(), editor.selection.active.line, pick.o, unit);
+  const eol = eolOf(doc);
+  applying = true;
+  try {
+    await editor.edit((eb) => {
+      for (const p of plan) eb.insert(new vscode.Position(p.line, 0), (p.text + '\n').replace(/\n/g, eol));
+    }, { undoStopBefore: true, undoStopAfter: true });
+  } finally { applying = false; }
+  vscode.window.setStatusBarMessage(`AVR: vložené nastavenie Timer${pick.o.timer} (${what})`, 3000);
 }
 
 // ------------------------------------------------------------------ aktualizácie z GitHubu
@@ -606,8 +753,12 @@ function activate(context) {
     vscode.workspace.onDidChangeTextDocument(onDocumentChange),
     vscode.window.onDidChangeActiveTextEditor(updateStatus),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration(SECTION)) updateStatus();
+      if (e.affectsConfiguration(SECTION)) { updateStatus(); vscode.workspace.textDocuments.forEach(lintDoc); }
     }),
+    lintDiags = vscode.languages.createDiagnosticCollection('avr'),
+    vscode.workspace.onDidChangeTextDocument((e) => { if (isTarget(e.document)) scheduleLint(e.document); }),
+    vscode.workspace.onDidOpenTextDocument(lintDoc),
+    vscode.workspace.onDidCloseTextDocument((d) => lintDiags.delete(d.uri)),
     vscode.languages.registerHoverProvider(selector, hoverProvider),
     vscode.languages.registerCodeActionsProvider(selector, codeActionProvider, {
       providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite],
@@ -622,6 +773,7 @@ function activate(context) {
     vscode.commands.registerCommand('arduinoAvr.toggle', toggleMode),
     vscode.commands.registerCommand('arduinoAvr.fixWithAI', fixWithAI),
     vscode.commands.registerCommand('arduinoAvr.selectModel', selectModel),
+    vscode.commands.registerCommand('arduinoAvr.timerWizard', timerWizard),
     vscode.commands.registerCommand('arduinoAvr.checkUpdates', () => checkUpdates(true)),
     vscode.commands.registerCommand('arduinoAvr.createUartLibrary', () => {
       const ed = vscode.window.activeTextEditor;
@@ -634,6 +786,7 @@ function activate(context) {
     }),
   );
   updateStatus();
+  vscode.workspace.textDocuments.forEach(lintDoc);
   autoCheckUpdates(context);
 }
 

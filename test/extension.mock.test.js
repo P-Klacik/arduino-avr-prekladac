@@ -53,7 +53,9 @@ class Editor {
   setDecorations(_t, d) { this.decos = d; }
   revealRange() {}
 }
-const L = { change: [], sel: [], active: [], cfg: [] };
+const L = { change: [], sel: [], active: [], cfg: [], open: [] };
+const diags = new Map();
+const pickers = [];
 const config = {};
 const cmds = {};
 const messages = [];
@@ -70,16 +72,25 @@ const vscode = {
     setStatusBarMessage() {},
     onDidChangeTextEditorSelection: (f) => { L.sel.push(f); return disp; },
     onDidChangeActiveTextEditor: (f) => { L.active.push(f); return disp; },
+    showQuickPick: async (items, o) => (pickers.length ? pickers.shift()(items, o) : undefined),
+    showInputBox: async (o) => (pickers.length ? pickers.shift()(o) : undefined),
   },
   workspace: {
     getConfiguration: () => ({ get: (k, d) => (k in config ? config[k] : d), update: async (k, v) => { config[k] = v; } }),
     onDidChangeTextDocument: (f) => { L.change.push(f); return disp; },
     onDidChangeConfiguration: (f) => { L.cfg.push(f); return disp; },
+    onDidOpenTextDocument: (f) => { L.open.push(f); return disp; },
+    onDidCloseTextDocument: () => disp,
+    textDocuments: [],
   },
   languages: {
     registerHoverProvider: (_s, p) => { hover = p; return disp; },
     registerCodeActionsProvider: (_s, p) => { codeActions = p; return disp; },
+    createDiagnosticCollection: () => ({ set: (u, l) => diags.set(u.fsPath, l), delete: (u) => diags.delete(u.fsPath), dispose() {} }),
   },
+  Diagnostic: class { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } },
+  DiagnosticSeverity: { Error: 0, Warning: 1 },
+  WorkspaceEdit: class { constructor() { this.ops = []; } replace(u, r, t) { this.ops.push({ r, t }); } },
   commands: { registerCommand: (n, f) => { cmds[n] = f; return disp; }, executeCommand: async () => {} },
   StatusBarAlignment: { Right: 2 }, ThemeColor: class {}, ConfigurationTarget: { Global: 1 },
   MarkdownString: class { constructor() { this.value = ''; } appendMarkdown(s) { this.value += s; } appendCodeblock(c) { this.value += '\n' + c + '\n'; } },
@@ -87,17 +98,20 @@ const vscode = {
   CodeAction: class { constructor(t, k) { this.title = t; this.kind = k; } },
   CodeActionKind: { QuickFix: 'quickfix', RefactorRewrite: 'refactor.rewrite' },
   CancellationTokenSource: class { constructor() { this.token = { isCancellationRequested: false }; } cancel() { this.token.isCancellationRequested = true; } dispose() {} },
-  LanguageModelChatMessage: { User: (t) => ({ role: 'user', content: t }) },
+  LanguageModelChatMessage: { User: (t) => ({ role: 'user', content: t }), Assistant: (t) => ({ role: 'assistant', content: t }) },
   lm: { selectChatModels: async () => lmModels },
 };
 let lmModels = [];
 let lmReply = '';
 const lmPrompts = [];
+const lmHistory = [];
 const fakeModel = (id, family) => ({
   id, family, name: id,
   sendRequest: async (msgs) => {
-    lmPrompts.push(msgs[0].content);
-    const parts = lmReply.match(/[\s\S]{1,7}/g) || [];
+    lmPrompts.push(msgs[msgs.length - 1].content);
+    lmHistory.push(msgs.map((m) => m.role));
+    const r = Array.isArray(lmReply) ? lmReply.shift() : lmReply;
+    const parts = r.match(/[\s\S]{1,7}/g) || [];
     return { text: (async function* () { for (const p of parts) yield p; })() };
   },
 });
@@ -361,4 +375,99 @@ test('príkaz: výber modelu ponúkne len použiteľné modely a zapíše id', a
   assert.deepEqual(shown.map((i) => i.id), ['auto', 'gpt-5.6-luna']);
   assert.equal(config['ai.model'], 'gpt-5.6-luna');
   delete config['ai.model'];
+});
+
+// ------------------------------------------------------------ 1.4.0: kontroly, preklad, kalkulačka
+const P = require('../preklad');
+async function applyWsEdit(ed, we) {
+  await ed.edit((eb) => { for (const o of we.ops) eb.replace(o.r, o.t); });
+}
+
+test('kontroly bez AI: vlnovky a rýchla oprava cez Ctrl+.', async () => {
+  const ed = open('#include <avr/io.h>\n#include <avr/interrupt.h>\nuint16_t ms;\nISR(TIMER0_OVF_vect) { ms++; }\nint main(void) {\n    sei();\n    while (1) { if (ms == 977) { } }\n}\n', 0, 0);
+  L.open.forEach((f) => f(ed.document));
+  const list = diags.get(ed.document.uri.fsPath);
+  assert.deepEqual(list.map((d) => d.code), ['avr-volatile', 'avr-rovna-sa']);
+  assert.equal(list[0].source, 'AVR');
+  assert.deepEqual([list[1].range.start.line, list[1].range.start.character], [6, 23]);
+  for (const d of list) {
+    const acts = codeActions.provideCodeActions(ed.document, d.range, { diagnostics: [d] });
+    const fix = acts.find((a) => a.edit);
+    await applyWsEdit(ed, fix.edit);
+    L.open.forEach((f) => f(ed.document));
+    if (d === list[0]) assert.equal(diags.get(ed.document.uri.fsPath).length, 1);
+    break;
+  }
+  const d2 = diags.get(ed.document.uri.fsPath)[0];
+  await applyWsEdit(ed, codeActions.provideCodeActions(ed.document, d2.range, { diagnostics: [d2] }).find((a) => a.edit).edit);
+  assert.match(ed.document.text, /volatile uint16_t ms;[\s\S]*if \(ms >= 977\)/);
+  config.lint = false;
+  L.open.forEach((f) => f(ed.document));
+  assert.equal(diags.has(ed.document.uri.fsPath), false, 'vypnuté kontroly');
+  delete config.lint;
+});
+
+const gcc = P.findAvrGcc();
+test('Alt+Enter: oprava, ktorá sa nedá preložiť → druhé kolo s chybami', { skip: !gcc && 'bez avr-gcc' }, async () => {
+  const user = '#include <avr/io.h>\n\nint main(void) {\n    DDRB |= (1 << PB5);\n    while (1) {\n        PORTB = PORTB ^ (1 << PB5);\n    }\n}\n';
+  const broken = user.replace('PORTB = PORTB ^ (1 << PB5);', 'PINB = (1 << PB5)   // prepnúť');
+  const good = user.replace('PORTB = PORTB ^ (1 << PB5);', 'PINB = (1 << PB5);   // prepnúť');
+  lmModels = [Object.assign(fakeModel('auto', 'claude-fable-5.1'), { name: 'Auto' })];
+  lmReply = ['```c\n' + broken + '```', '```c\n' + good + '```'];
+  lmPrompts.length = 0; lmHistory.length = 0;
+  const ed = open(user, 0, 0);
+  await cmds['arduinoAvr.fixWithAI']();
+  assert.equal(lmPrompts.length, 2);
+  assert.match(lmPrompts[1], /does not compile[\s\S]*line 7: expected ';'/);
+  assert.deepEqual(lmHistory[1], ['user', 'assistant', 'user']);
+  assert.equal(ed.document.text, good);
+});
+
+test('Alt+Enter: ak sa nedá preložiť ani po druhom kole, kód ostane bez zmeny', { skip: !gcc && 'bez avr-gcc' }, async () => {
+  const user = '#include <avr/io.h>\n\nint main(void) {\n    DDRB |= (1 << PB5);\n    while (1) {\n    }\n}\n';
+  const broken = user.replace('DDRB |= (1 << PB5);', 'DDRB |= (1 << PB5)');
+  lmReply = ['```c\n' + broken + '```', '```c\n' + broken + '```'];
+  lmPrompts.length = 0;
+  const ed = open(user, 0, 0);
+  await cmds['arduinoAvr.fixWithAI']();
+  assert.equal(lmPrompts.length, 2);
+  assert.equal(ed.document.text, user);
+  config['ai.compileCheck'] = false;                       // bez kontroly sa použije aj nepreložiteľná oprava
+  lmReply = ['```c\n' + broken + '```'];
+  await cmds['arduinoAvr.fixWithAI']();
+  assert.equal(ed.document.text, broken);
+  delete config['ai.compileCheck'];
+});
+
+test('Alt+Enter: chyby, ktoré boli už v pôvodnom kóde, opravu neblokujú; prompt dostane nálezy kontrol', { skip: !gcc && 'bez avr-gcc' }, async () => {
+  const user = '#include <avr/io.h>\n#include <avr/interrupt.h>\nuint8_t f;\nISR(INT0_vect) { f = 1; }\nint main(void) {\n    nedefinovane();\n    sei();\n    while (1) { if (f) { } }\n}\n';
+  const fixed = user.replace('uint8_t f;', 'volatile uint8_t f;');
+  lmReply = ['```c\n' + fixed + '```'];
+  lmPrompts.length = 0;
+  const ed = open(user, 0, 0);
+  await cmds['arduinoAvr.fixWithAI']();
+  assert.match(lmPrompts[0], /Automatic checks[\s\S]*line 3: „f“ sa používa v prerušení/);
+  assert.equal(lmPrompts.length, 1);
+  assert.equal(ed.document.text, fixed);
+});
+
+test('kalkulačka časovača: CTC 1 ms vloží nastavenie, ISR, include a sei()', async () => {
+  const ed = open('#include <avr/io.h>\n\nint main(void) {\n    DDRB |= (1 << PB5);\n    while (1) {\n    }\n}\n', 4, 4);
+  vscode.window.showQuickPick = async (items, o) => pickers.shift()(items, o);
+  pickers.push((items) => items.find((i) => i.mode === 'ctc'), () => '1 ms', (items) => items[0]);
+  await cmds['arduinoAvr.timerWizard']();
+  const t = ed.document.text;
+  assert.match(t, /^#include <avr\/io\.h>\n#include <avr\/interrupt\.h>\n\nISR\(TIMER0_COMPA_vect\) \{/);
+  assert.match(t, /    OCR0A = 249;\n    TIMSK0 \|= \(1 << OCIE0A\);.*\n    sei\(\);.*\n    while \(1\)/);
+});
+
+test('kalkulačka časovača: použitý časovač je na konci zoznamu s upozornením', async () => {
+  const ed = open('#include <avr/io.h>\nint main(void) {\n    TCCR0B = (1 << CS01);\n    \n}\n', 3, 4);
+  let shown;
+  vscode.window.showQuickPick = async (items, o) => pickers.shift()(items, o);
+  pickers.push((items) => items.find((i) => i.mode === 'pwm'), () => '1 kHz', (items) => { shown = items; return items[0]; });
+  await cmds['arduinoAvr.timerWizard']();
+  assert.deepEqual(shown.map((i) => i.o.timer), [1, 2, 0]);
+  assert.match(shown[2].detail, /Timer0 už v kóde používaš/);
+  assert.match(ed.document.text, /    ICR1 = 15999;\n/);
 });

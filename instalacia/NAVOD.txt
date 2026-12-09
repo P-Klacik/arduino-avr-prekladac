@@ -32,6 +32,12 @@ Používanie v skratke
 - Alt+Enter: Copilot prejde celý súbor, opraví chyby a zmenené riadky prepíše
   (počas práce sa v stavovom riadku točí ikonka pri AVR; Ctrl+Z vráti celú opravu).
   Model: Ctrl+Shift+P → „Arduino→AVR: Vybrať model Copilotu pre opravu“ (predvolene Auto).
+  Pred použitím sa oprava skúsi preložiť; ak sa nedá preložiť, nepoužije sa.
+
+KONTROLY: počas písania podčiarkne typické chyby (volatile, == pri počítadle, sei() …),
+  Ctrl+. ponúkne opravu.
+KALKULAČKA ČASOVAČA: Ctrl+Shift+P → „Arduino→AVR: Kalkulačka časovača“ – zadaj napr. 1 ms
+  alebo 1 kHz a vloží sa nastavenie registrov.
 - Pri prvom uart_send / uart_send_string / uart_receive sa doplní uart_init(9600);
   a monitor_speed = 9600 do platformio.ini.
 
