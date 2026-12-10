@@ -2,7 +2,7 @@
   "name": "arduino-avr-prekladac",
   "displayName": "Arduino → AVR prekladač",
   "description": "Počas písania prekladá Arduino príkazy na registre ATmega328P, vysvetľuje registre a na Alt+Enter nechá Copilot opraviť chyby v celom súbore.",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -45,6 +45,11 @@
       {
         "command": "arduinoAvr.toggle",
         "title": "Zapnúť / vypnúť automatický preklad (kláves §)",
+        "category": "Arduino→AVR"
+      },
+      {
+        "command": "arduinoAvr.toggleComments",
+        "title": "Zapnúť / vypnúť komentáre v generovanom kóde",
         "category": "Arduino→AVR"
       },
       {
@@ -125,6 +130,11 @@
           ],
           "default": "P",
           "description": "Štýl názvov bitov v preklade."
+        },
+        "arduinoAvr.comments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Vysvetľujúce komentáre v kóde, ktorý vkladá rozšírenie (preklad z Arduina, pomocné funkcie, kalkulačka časovača, rýchle opravy, uart_init). Vypnuté = len čistý kód. Tvoje vlastné komentáre sa nemenia. Prepínač: príkaz „Zapnúť / vypnúť komentáre v generovanom kóde“."
         },
         "arduinoAvr.keepOriginalAsComment": {
           "type": "boolean",

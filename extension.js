@@ -47,13 +47,15 @@ const options = (doc) => ({
   text: doc.getText(),
   bitStyle: cfg().get('bitNames', 'P'),
   keepOriginal: cfg().get('keepOriginalAsComment', false),
+  comments: comments(),
 });
+const comments = () => cfg().get('comments', true);
 
 // ------------------------------------------------------------------ vkladanie #include / pomocných funkcií
 
 function planFor(doc, needs) {
   if (!needs || !cfg().get('autoIncludes', true)) return null;
-  return T.planInsertions(doc.getText(), needs);
+  return T.planInsertions(doc.getText(), needs, { comments: comments() });
 }
 
 async function insertPlan(editor, plan, closeUndo = true) {
@@ -194,7 +196,7 @@ async function ensureUartInit(editor, closeUndo = true) {   // vlastný krok Ctr
   const lib = ensureUartLibrary(doc, text);
   const inc = cfg().get('autoIncludes', true) && lib.header && !/#\s*include\s*["<]uart_arduino\.h[">]/.test(text)
     ? T.planInsertions(text, { includes: new Set(['uart']), helpers: [] }) : null;
-  const plan = cfg().get('autoUartInit', true) ? T.planUartInit(text) : null;
+  const plan = cfg().get('autoUartInit', true) ? T.planUartInit(text, 9600, { comments: comments() }) : null;
   if (inc || plan) {
     const eol = eolOf(doc);
     applying = true;
@@ -511,7 +513,7 @@ function prepareFix(reply, ctx) {
   let fixed = O.extractCode(reply);
   if (fixed === null) fixed = ctx.base.replace(/\n$/, '');      // bez kódu v odpovedi ostanú aspoň isté opravy
   if (ctx.ui) {                                                  // model istú opravu nesmie zahodiť
-    const again = T.planUartInit(fixed);
+    const again = T.planUartInit(fixed, 9600, { comments: comments() });
     if (again) { const ls = fixed.split('\n'); ls.splice(again.line, 0, again.text); fixed = ls.join('\n'); }
   }
   fixed = fixed.replace(/\r\n/g, '\n');
@@ -563,7 +565,7 @@ async function fixWithAI() {
     if (root && fs.existsSync(path.join(root, 'include', 'uart_arduino.h'))) hasUartLib = true;
     // 1) isté opravy bez modelu: chýbajúci uart_init (+ monitor_speed v platformio.ini)
     let base = before.replace(/\r\n/g, '\n');
-    const ui = cfg().get('autoUartInit', true) ? T.planUartInit(base) : null;
+    const ui = cfg().get('autoUartInit', true) ? T.planUartInit(base, 9600, { comments: comments() }) : null;
     if (ui) { const ls = base.split('\n'); ls.splice(ui.line, 0, ui.text); base = ls.join('\n'); }
     if (cfg().get('autoIncludes', true) && lib.header && UART_CALL_RE.test(T.maskLiterals(base))
         && !/#\s*include\s*["<]uart_arduino\.h[">]/.test(base)) {
@@ -646,7 +648,7 @@ function lintDoc(doc) {
   if (!isTarget(doc) || !cfg().get('lint', true)) { lintDiags.delete(doc.uri); return; }
   const text = doc.getText();
   const version = doc.version;
-  lintDiags.set(doc.uri, K.lint(text).map((d) => {
+  lintDiags.set(doc.uri, K.lint(text, { comments: comments() }).map((d) => {
     const sev = { error: vscode.DiagnosticSeverity.Error, info: vscode.DiagnosticSeverity.Information }[d.severity]
       ?? vscode.DiagnosticSeverity.Warning;
     const dg = new vscode.Diagnostic(new vscode.Range(doc.positionAt(d.start), doc.positionAt(d.end)), d.message, sev);
@@ -720,7 +722,7 @@ async function timerWizard() {
   const pick = await vscode.window.showQuickPick(items, { placeHolder: `${what} pri F_CPU ${fcpu / 1e6} MHz – vyber časovač` });
   if (!pick) return;
   const unit = editor.options.insertSpaces === false ? '\t' : ' '.repeat(Number(editor.options.tabSize) || 4);
-  const plan = C.planInsert(doc.getText(), editor.selection.active.line, pick.o, unit);
+  const plan = C.planInsert(doc.getText(), editor.selection.active.line, pick.o, unit, { comments: comments() });
   const eol = eolOf(doc);
   applying = true;
   try {
@@ -791,6 +793,12 @@ async function toggleMode() {
   vscode.window.setStatusBarMessage(`AVR prekladač: ${MODE_LABEL[next]}`, 2500);
 }
 
+async function toggleComments() {
+  const next = !comments();
+  await cfg().update('comments', next, vscode.ConfigurationTarget.Global);
+  vscode.window.setStatusBarMessage(`AVR: komentáre v generovanom kóde ${next ? 'zapnuté' : 'vypnuté'}`, 3000);
+}
+
 // ------------------------------------------------------------------ aktivácia
 
 function activate(context) {
@@ -824,6 +832,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand('arduinoAvr.translateFile', translateFile),
     vscode.commands.registerCommand('arduinoAvr.toggle', toggleMode),
+    vscode.commands.registerCommand('arduinoAvr.toggleComments', toggleComments),
     vscode.commands.registerCommand('arduinoAvr.fixWithAI', fixWithAI),
     vscode.commands.registerCommand('arduinoAvr.selectModel', selectModel),
     vscode.commands.registerCommand('arduinoAvr.timerWizard', timerWizard),

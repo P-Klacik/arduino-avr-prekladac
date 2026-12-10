@@ -209,3 +209,16 @@ test('opravy sa dajú preložiť (avr-gcc)', { skip: !require('../preklad').find
     assert.deepEqual(r.errors, [], t);
   }
 });
+
+test('rýchle opravy bez komentárov (comments = false)', () => {
+  const src = prog({ init: 'ADMUX = (1 << REFS0);\nADCSRA |= (1 << ADSC);' });
+  const withC = K.lint(src).filter((d) => d.code === 'avr-adc-aden')[0];
+  const noC = K.lint(src, { comments: false }).filter((d) => d.code === 'avr-adc-aden')[0];
+  assert.ok(withC && noC, 'nájde chýbajúci ADEN');
+  assert.match(withC.fix.edits[0].text, /\/\/ zapnúť ADC/);
+  assert.ok(!noC.fix.edits[0].text.includes('//') && noC.fix.edits[0].text.includes('ADCSRA |= (1 << ADEN);'), noC.fix.edits[0].text);
+  // úryvky bez komentára sa nemenia
+  const a = K.lint('int x;\nint main(void) {\n  if (x = 5) {}\n  while (1) {}\n}\n');
+  const b = K.lint('int x;\nint main(void) {\n  if (x = 5) {}\n  while (1) {}\n}\n', { comments: false });
+  assert.deepEqual(b.map((d) => d.fixes), a.map((d) => d.fixes));
+});

@@ -163,6 +163,13 @@ na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej n
 - `isr_casovac` zaberá Timer1 → nekombinuj s `Servo` ani `analogWrite(9/10)`. `isr_adc` nekombinuj s `analogRead`.
 - `isr_uart` potrebuje zapnutý UART (`Serial.begin(9600);` pred ním).
 
+## Komentáre v generovanom kóde
+
+Rozšírenie k vloženému kódu predvolene pridáva vysvetľujúce komentáre (`// nábežná hrana`, `// delič 128` …).
+**Ctrl+Shift+P → Arduino→AVR: Zapnúť / vypnúť komentáre v generovanom kóde** (alebo nastavenie `arduinoAvr.comments`)
+ich vypne: preklad z Arduina, pomocné funkcie (`adc_read`, `millis_avr`, kostry `ISR`), kalkulačka časovača,
+rýchle opravy aj `uart_init(9600);` potom vkladajú len čistý kód. Tvoje vlastné komentáre ostanú vždy.
+
 ## Nastavenia (`Ctrl+,` → hľadaj „Arduino → AVR“)
 
 | Nastavenie | Predvolené | Význam |
@@ -170,6 +177,7 @@ na registre a nad `main()` pribudne prázdna obsluha `ISR(...) { }`, do ktorej n
 | `arduinoAvr.mode` | `auto` | `auto` (zapnutý) / `off` (vypnutý) |
 | `arduinoAvr.toggleKey` | `§` | znak, ktorý zapína / vypína preklad (prázdne = nič) |
 | `arduinoAvr.bitNames` | `P` | `PB5` alebo `DDB5`/`PORTB5`/`PINB5` |
+| `arduinoAvr.comments` | `true` | vysvetľujúce komentáre v kóde, ktorý vkladá rozšírenie |
 | `arduinoAvr.keepOriginalAsComment` | `false` | ponechať `// digitalWrite(13, HIGH);` za prekladom |
 | `arduinoAvr.autoIncludes` | `true` | dopĺňať `#include` a pomocné funkcie |
 | `arduinoAvr.autoUartInit` | `true` | `uart_init(9600);` a `monitor_speed = 9600` pri prvom použití UART |

@@ -554,3 +554,18 @@ test('Alt+Enter: kód s uart_* bez knižnice – doplní knižnicu aj #include',
   assert.ok(lmPrompts[0].includes('#include "uart_arduino.h"') && lmPrompts[0].includes('uart_send_string(const char *text)'), 'model dostal kód už s include a API knižnice');
   assert.equal(ed.document.text, fixed);
 });
+
+test('príkaz Zapnúť / vypnúť komentáre a písanie bez komentárov', async () => {
+  delete config.comments;
+  await cmds['arduinoAvr.toggleComments']();
+  assert.equal(config.comments, false);
+  config.mode = 'auto';
+  const dir = newProject();
+  const ed = openIn(dir, MAIN, 3, 4);
+  await type(ed, 'attachInterrupt(digitalPinToInterrupt(2), stlac, FALLING);');
+  await type(ed, '\nuart_send(\'x\');');
+  assert.ok(!ed.document.text.includes('//'), ed.document.text);
+  assert.ok(/ISR\(INT0_vect\)/.test(ed.document.text) && /uart_init\(9600\);/.test(ed.document.text), ed.document.text);
+  await cmds['arduinoAvr.toggleComments']();
+  assert.equal(config.comments, true);
+});

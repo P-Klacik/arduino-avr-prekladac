@@ -63,6 +63,25 @@ function splitLine(line) {
   return { indent, code: before.replace(/\s+$/, ''), comment: rest.slice(ci).replace(/\s+$/, ''), gap: /\s*$/.exec(before)[0] || ' ' };
 }
 
+/**
+ * Odstráni komentáre // z vygenerovaného kódu (nastavenie „komentáre vypnuté“).
+ * Pole riadkov -> pole (čisto komentárové riadky vypadnú, koncové // … sa odrežú).
+ * Text -> text (to isté po riadkoch; úryvky bez // ostanú presne také, aké boli).
+ */
+function stripComments(x) {
+  if (Array.isArray(x)) {
+    const out = [];
+    for (const l of x) {
+      if (!maskLiterals(l).includes('//')) { out.push(l); continue; }
+      const { indent, code } = splitLine(l);
+      if (code) out.push(indent + code);
+    }
+    return out;
+  }
+  if (typeof x !== 'string' || !maskLiterals(x).includes('//')) return x;
+  return stripComments(x.split('\n')).join('\n');
+}
+
 /** Index zodpovedajúcej uzatváracej zátvorky v (už zamaskovanom) texte, alebo -1. */
 function matchBracket(masked, openIdx) {
   const open = masked[openIdx];
@@ -733,7 +752,7 @@ function replaceConstants(code) {
 
 /**
  * Preloží jeden riadok. Vráti null, ak v ňom nie je nič na preklad.
- * options: { text: celý dokument, bitStyle: 'P'|'register', keepOriginal: bool }
+ * options: { text: celý dokument, bitStyle: 'P'|'register', keepOriginal: bool, comments: bool (predvolene true) }
  */
 function translateLine(line, options = {}) {
   const ctx = { text: options.text || line, bitStyle: options.bitStyle || 'P', hoist: options.hoist || null };
@@ -760,22 +779,29 @@ function translateLine(line, options = {}) {
 
   // deklarácia Servo objektu -> poznámka (meno si pamätáme kvôli .attach/.write)
   const sv = /^Servo\s+(\w+(?:\s*,\s*\w+)*)\s*;$/.exec(code);
-  if (sv) return { lines: [`${indent}// Servo ${sv[1]} -> Timer1 (D9 = OCR1A, D10 = OCR1B)`], needs };
+  if (sv) {
+    if (options.comments === false) return { lines: orig ? [indent + orig] : [], needs };
+    return { lines: [`${indent}// Servo ${sv[1]} -> Timer1 (D9 = OCR1A, D10 = OCR1B)`], needs };
+  }
 
   const r = translateCode(code, ctx);
   if (!r.changed) return null;
   mergeNeeds(needs, r.needs);
-  const stmts = r.stmts || [r.code];
+  let stmts = r.stmts || [r.code];
+  if (options.comments === false) {
+    stmts = stripComments(stmts);
+    if (ctx.hoist) ctx.hoist.splice(0, ctx.hoist.length, ...stripComments(ctx.hoist));
+  }
   return { lines: stmts.map((s, i) => withComment(indent + s, i)), needs };
 }
 
 // ---------------------------------------------------------------- vkladanie #include a pomocných funkcií
 
 /** Vráti, čo treba vložiť (chýbajúce #include a pomocné funkcie) a kam. */
-function planInsertions(text, needs) {
+function planInsertions(text, needs, opts = {}) {
   const incs = INCLUDE_ORDER.filter((k) => needs.includes.has(k) && !INCLUDE_RE[k].test(text)).map((k) => INCLUDE_LINES[k]);
   const helpers = [];
-  needs.helpers.forEach((h) => { if (!h.present.test(text)) helpers.push(h.code); });
+  needs.helpers.forEach((h) => { if (!h.present.test(text)) helpers.push(opts.comments === false ? stripComments(h.code) : h.code); });
   if (!incs.length && !helpers.length) return null;
 
   const lines = text.split(/\r?\n/);
@@ -812,7 +838,7 @@ const UART_USE_RE = /\buart_(?:send_string|send|receive)\s*\(/;
  * Ak sa v súbore používa uart_send / uart_send_string / uart_receive, ale nikde nie je uart_init(...),
  * vráti { line, text } = riadok, ktorý treba vložiť na začiatok main() (alebo setup()). Inak null.
  */
-function planUartInit(text, baud = 9600) {
+function planUartInit(text, baud = 9600, opts = {}) {
   const masked = maskCode(text);
   if (!UART_USE_RE.test(masked) || /\buart_init\s*\(/.test(masked)) return null;
   const lines = masked.split(/\r?\n/);
@@ -823,12 +849,19 @@ function planUartInit(text, baud = 9600) {
   const base = /^[ \t]*/.exec(orig[head - 1])[0];
   const next = orig.slice(head).find((l) => l.trim() !== '' && l.trim() !== '}');
   const ind = next !== undefined && /^[ \t]*/.exec(next)[0].length > base.length ? /^[ \t]*/.exec(next)[0] : base + '    ';
-  return { line: head, text: `${ind}uart_init(${baud});   ${UART_AUTO_MARK}` };
+  return { line: head, text: `${ind}uart_init(${baud});` + (opts.comments === false ? '' : `   ${UART_AUTO_MARK}`) };
 }
 
 /** Index riadku s uart_init, ktorý vložil planUartInit (aby ho neskorší Serial.begin nahradil), alebo -1. */
 function findAutoUartInit(text) {
-  return text.split(/\r?\n/).findIndex((l) => /\buart_init\s*\(/.test(l) && l.includes(UART_AUTO_MARK));
+  const lines = text.split(/\r?\n/);
+  const marked = lines.findIndex((l) => /\buart_init\s*\(/.test(l) && l.includes(UART_AUTO_MARK));
+  if (marked >= 0) return marked;
+  // bez komentárov sa značka nevkladá: holé uart_init(9600); hneď na začiatku main()/setup(), ak je v súbore ďalšie uart_init
+  const masked = maskCode(text).split(/\r?\n/);
+  if (masked.filter((l) => /\buart_init\s*\(/.test(l)).length < 2) return -1;
+  const head = masked.findIndex((l) => /^\s*(?:int\s+main|void\s+setup)\s*\([^)]*\)\s*\{\s*$/.test(l));
+  return head >= 0 && /^\s*uart_init\s*\(\s*9600\s*\)\s*;\s*$/.test(lines[head + 1] || '') ? head + 1 : -1;
 }
 
 /**
@@ -959,14 +992,14 @@ function translateDocument(text, options = {}) {
     }
   }
   let out = restructure(joined);
-  const ui = options.uartInit === false ? null : planUartInit(out);
+  const ui = options.uartInit === false ? null : planUartInit(out, 9600, options);
   if (ui) {
     const ls = out.split('\n');
     ls.splice(ui.line, 0, ui.text);
     out = ls.join('\n');
     needs.includes.add('uart');
   }
-  const plan = planInsertions(out, needs);
+  const plan = planInsertions(out, needs, options);
   if (plan) {
     const ls = out.split('\n');
     ls.splice(plan.line, 0, ...plan.lines);
@@ -1034,6 +1067,6 @@ function explainLine(line) {
 
 module.exports = {
   translateLine, translateDocument, planInsertions, explainLine, restructure,
-  planUartInit, findAutoUartInit, planMonitorSpeed, monitorSpeedOf, UART_AUTO_MARK,
+  planUartInit, findAutoUartInit, planMonitorSpeed, monitorSpeedOf, UART_AUTO_MARK, stripComments,
   resolvePin, pinInfo, splitLine, splitArgs, maskLiterals, newNeeds, mergeNeeds, arduinoPinName,
 };

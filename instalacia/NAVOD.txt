@@ -39,6 +39,8 @@ UART: pri prvom uart_send / uart_send_string / Serial.print sa do projektu samé
 KONTROLY: počas písania podčiarkne ~40 typických chýb (volatile, == pri počítadle, zlý port,
   chýbajúce DDR / pull-up, ISR bez povolenia, preklepy, zátvorky pri &= ~ …),
   Ctrl+. ponúkne opravu.
+KOMENTÁRE: Ctrl+Shift+P → „Arduino→AVR: Zapnúť / vypnúť komentáre v generovanom kóde“
+  – vložený kód potom nemá vysvetľujúce komentáre (tvoje komentáre ostanú).
 KALKULAČKA ČASOVAČA: Ctrl+Shift+P → „Arduino→AVR: Kalkulačka časovača“ – zadaj napr. 1 ms
   alebo 1 kHz a vloží sa nastavenie registrov.
 - Pri prvom uart_send / uart_send_string / uart_receive sa doplní uart_init(9600);

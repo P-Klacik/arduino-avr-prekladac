@@ -75,3 +75,12 @@ test('syntaxCheck / newErrors', { skip: !P.findAvrGcc() && 'avr-gcc nie je nainÅ
   assert.equal(P.newErrors([], bad.errors).length, bad.errors.length);
   assert.deepEqual(await P.syntaxCheck('x', { gcc: null }), { tool: null, errors: [] });
 });
+
+test('planInsert bez komentÃ¡rov', () => {
+  const o = C.ctcOptions(0.001, 16e6).find((x) => x.timer === 0);
+  const text = '#include <avr/io.h>\n\nint main(void) {\n    \n}';
+  const on = C.planInsert(text, 3, o).map((r) => r.text).join('\n');
+  const off = C.planInsert(text, 3, o, '    ', { comments: false }).map((r) => r.text).join('\n');
+  assert.ok(on.includes('//') && !off.includes('//'), off);
+  assert.ok(off.includes('    OCR0A = 249;') && off.includes('    sei();') && off.includes('ISR(TIMER0_COMPA_vect) {\n}'), off);
+});

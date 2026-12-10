@@ -296,3 +296,35 @@ test('translateDocument – Serial.print bez Serial.begin doplní uart_init(9600
   const r3 = T.translateDocument('void loop() {\n  Serial.println("x");\n}\n', { uartInit: false });
   assert.ok(!r3.text.includes('uart_init'));
 });
+
+// ------------------------------------------------------------ 1.6.0: komentáre v generovanom kóde
+test('comments = false: preklad bez komentárov, vlastný komentár ostane', () => {
+  const off = (line, text) => T.translateLine(line, { text: text || line, comments: false }).lines;
+  assert.deepEqual(off('attachInterrupt(1, f, RISING);').filter((l) => l.includes('//')), []);
+  assert.equal(off('attachInterrupt(1, f, RISING);')[0], 'EICRA |= (1 << ISC11) | (1 << ISC10);');
+  assert.deepEqual(off('    analogWrite(6, 100);   // jas'), ['    DDRD |= (1 << PD6);   // jas', '    TCCR0A |= (1 << COM0A1) | (1 << WGM01) | (1 << WGM00);',
+    '    TCCR0B = (1 << CS01) | (1 << CS00);', '    OCR0A = 100;']);
+  assert.deepEqual(off('Servo s;'), []);
+  assert.deepEqual(T.translateLine('digitalWrite(13, HIGH);', { comments: false, keepOriginal: true }).lines,
+    ['PORTB |= (1 << PB5); // digitalWrite(13, HIGH);'], 'keepOriginal je samostatné nastavenie');
+  // pomocné funkcie a ISR kostry
+  const r = T.translateLine('int v = analogRead(A0);');
+  const on = T.planInsertions('int main(void) {}', r.needs).lines;
+  const offPlan = T.planInsertions('int main(void) {}', r.needs, { comments: false }).lines;
+  assert.ok(on.some((l) => l.includes('//')) && !offPlan.some((l) => l.includes('//')));
+  assert.ok(offPlan.includes('    ADCSRA |= (1 << ADSC);'), offPlan.join('\n'));
+  // reťazec s // ostane
+  assert.deepEqual(T.stripComments(['x = "a//b";   // pozn.', '// cely', '', '  y = 1;']), ['x = "a//b";', '', '  y = 1;']);
+  assert.equal(T.stripComments(' | '), ' | ');
+});
+
+test('comments = false: celý súbor, uart_init bez značky a neskorší Serial.begin ho nahradí', () => {
+  const src = 'void setup() {\n  Serial.println("ahoj");\n  analogWrite(6, 10);\n}\n\nvoid loop() {\n}\n';
+  const out = T.translateDocument(src, { comments: false }).text;
+  assert.ok(!/\/\//.test(out), out);
+  assert.match(out, /int main\(void\) \{\n  uart_init\(9600\);\n/);
+  const later = out.replace('uart_send_string("ahoj\\r\\n");', 'uart_init(115200);\n  uart_send_string("ahoj\\r\\n");');
+  const lines = later.split('\n');
+  assert.equal(T.findAutoUartInit(later), lines.findIndex((l) => l === '  uart_init(9600);'));
+  assert.equal(T.findAutoUartInit('int main(void) {\n  uart_init(9600);\n}'), -1, 'jediné uart_init sa nemaže');
+});

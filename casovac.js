@@ -157,7 +157,7 @@ function usedTimers(text) {
  * nastavenie na riadok kurzora (s jeho odsadením), ISR pred `int main`, #include <avr/interrupt.h>, sei().
  * Vráti [{ line, text }] (text bez koncového \n; viac riadkov spojených \n).
  */
-function planInsert(text, cursorLine, o, indentUnit = '    ') {
+function planInsert(text, cursorLine, o, indentUnit = '    ', opts = {}) {
   const lines = text.split(/\r?\n/);
   const c = code(o);
   const cur = lines[cursorLine] || '';
@@ -179,7 +179,13 @@ function planInsert(text, cursorLine, o, indentUnit = '    ') {
       res.push({ line: inc + 1, text: '#include <avr/interrupt.h>' });
     }
   }
+  if (opts.comments === false) for (const r of res) r.text = stripLines(r.text);
   return res;
+}
+
+/** Odstráni // komentáre (čisto komentárové riadky vypadnú). */
+function stripLines(text) {
+  return text.split('\n').filter((l) => !/^\s*\/\//.test(l)).map((l) => l.replace(/\s*\/\/.*$/, '')).join('\n');
 }
 
 module.exports = { parse, ctcOptions, ctcMax, pwmOptions, describe, code, usedTimers, planInsert, fmtTime, fmtFreq };

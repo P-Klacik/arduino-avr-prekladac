@@ -199,7 +199,14 @@ const PORT_STMT = /\b(PORT|DDR|PIN)([B-D])\s*(\|=|&=|\^=|=)(?!=)\s*([^;]*);/g;
 
 // ------------------------------------------------------------------ kontroly
 
-function lint(text) {
+function lint(text, opts = {}) {
+  const res = lintAll(text);
+  if (opts.comments !== false) return res;
+  for (const d of res) for (const f of d.fixes || []) for (const e of f.edits) e.text = T.stripComments(e.text);
+  return res;
+}
+
+function lintAll(text) {
   const b = blank(text);
   const fns = functions(b);
   const isrs = fns.filter((f) => f.isr);
